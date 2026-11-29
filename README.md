@@ -24,7 +24,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-mcp-authorization = { git = "https://github.com/onboardiq/mcp_authorization_rust" }
+mcp-authorization = { git = "https://github.com/AndyGauge/mcp_authorization_rust" }
 rmcp = { version = "1.4", features = ["server", "transport-io"] }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }

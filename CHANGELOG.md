@@ -1,6 +1,10 @@
 # Changelog
 
-## 0.2.0 (unreleased)
+## 0.2.1
+
+- Repository moved to https://github.com/AndyGauge/mcp_authorization_rust.
+
+## 0.2.0
 
 Auth provisioning is now a compile-time requirement, and a missing context no
 longer errors — it denies by default.
