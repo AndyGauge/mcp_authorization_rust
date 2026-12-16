@@ -12,12 +12,13 @@ use rmcp::{
 use schemars::JsonSchema;
 use serde_json::Value;
 
+use crate::cache::ToolListCache;
 use crate::capability::IntoCapability;
 use crate::enforce;
 use crate::metadata::AuthSchemaMetadata;
 use crate::provider::{AuthProvider, DenyByDefault};
 use crate::registry::{AuthToolDef, AuthToolRegistry};
-use crate::shape::{self, JsonObject};
+use crate::shape::JsonObject;
 
 /// Typestate marker: no auth source has been chosen yet.
 ///
@@ -134,6 +135,15 @@ impl<S: ServerHandler> AuthorizedServer<S, NoAuth> {
     /// (`isError: true`) with a message written for the model.
     pub fn reject_unknown_input_keys(mut self, reject: bool) -> Self {
         self.enforcement.reject_unknown_input_keys = reject;
+        self
+    }
+
+    /// Where shaped tool lists are cached, keyed by the caller's capability
+    /// decisions (see [`cache`](crate::cache)). Defaults to a
+    /// [`MemoryToolListCache`](crate::MemoryToolListCache);
+    /// [`NoToolListCache`](crate::NoToolListCache) disables caching.
+    pub fn tool_list_cache(mut self, cache: impl ToolListCache + 'static) -> Self {
+        self.registry.set_cache(cache);
         self
     }
 
@@ -318,28 +328,23 @@ impl<S: ServerHandler, P: AuthProvider + 'static> ServerHandler
         // Always enforce tool-level visibility against the resolved context
         // (previously skipped when no context was present — a silent gap).
         let auth = self.auth.0.auth_for(&context).await;
-        let def = match self.registry.get(&request.name) {
-            Some(def) if self.registry.is_visible(&request.name, &auth) => def,
-            _ => {
-                return Err(McpError::new(
-                    ErrorCode::METHOD_NOT_FOUND,
-                    format!("tool not found: {}", request.name),
-                    None,
-                ))
-            }
+        // The caller's own (cached) tool list: a tool is callable iff listed,
+        // and its schemas there are already shaped for this caller.
+        let tools = self.registry.materialized(&auth);
+        let Some(tool) = tools.iter().find(|tool| tool.name == request.name) else {
+            return Err(McpError::new(
+                ErrorCode::METHOD_NOT_FOUND,
+                format!("tool not found: {}", request.name),
+                None,
+            ));
         };
 
         // The schema *is* the boundary: project the arguments onto the
         // caller's own input schema before the handler runs.
-        let input_schema = shape::shape(
-            &def.base_tool.input_schema,
-            &def.input_requirements,
-            &def.input_nested,
-            &auth,
-        );
+        let input_schema = &tool.input_schema;
         let had_arguments = request.arguments.is_some();
         let mut arguments = Value::Object(request.arguments.take().unwrap_or_default());
-        let violations = enforce::project(&mut arguments, &input_schema);
+        let violations = enforce::project(&mut arguments, input_schema);
         let rejected = !violations.missing.is_empty()
             || !violations.unmatched.is_empty()
             || (self.enforcement.reject_unknown_input_keys && !violations.unknown.is_empty());
@@ -347,7 +352,7 @@ impl<S: ServerHandler, P: AuthProvider + 'static> ServerHandler
             let message = enforce::rejection_message(
                 &request.name,
                 &violations,
-                &enforce::accepted_keys(&input_schema),
+                &enforce::accepted_keys(input_schema),
             );
             return Ok(CallToolResult::error(vec![ContentBlock::text(message)]).into());
         }
@@ -362,15 +367,9 @@ impl<S: ServerHandler, P: AuthProvider + 'static> ServerHandler
         if !self.enforcement.project_output {
             return Ok(response);
         }
-        match (response, &def.base_tool.output_schema) {
+        match (response, &tool.output_schema) {
             (CallToolResponse::Complete(result), Some(output_schema)) => {
-                let output_schema = shape::shape(
-                    output_schema,
-                    &def.output_requirements,
-                    &def.output_nested,
-                    &auth,
-                );
-                Ok(project_result(&name, result, &output_schema).into())
+                Ok(project_result(&name, result, output_schema).into())
             }
             (response, _) => Ok(response),
         }

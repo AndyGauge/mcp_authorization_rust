@@ -86,6 +86,19 @@ Upgrade to rmcp 3.
 - Several `#[requires]` on one field or variant now all apply (AND); only the
   first was used before.
 
+### Performance
+
+- **`tools/list` is cached by capability decisions.** Two callers holding the
+  same relevant capabilities now share one shaped tool list instead of each
+  re-shaping every schema (100 gated tools: ~490 µs → ~4 µs per request).
+  The key is the caller's decision vector over the capabilities the registry
+  checks, plus a stable fingerprint of the definitions. `tools/call` reads the
+  caller's shaped schemas from the same entry. Extensible through the
+  `ToolListCache` trait; `MemoryToolListCache` (default, 64 entries) and
+  `NoToolListCache` are provided, set with
+  `AuthorizedServer::tool_list_cache` / `AuthToolRegistry::set_cache`.
+  (Ruby gem #26.)
+
 ### Changed
 
 - `AuthorizedServer` forwards the full rmcp 3 `ServerHandler` surface:

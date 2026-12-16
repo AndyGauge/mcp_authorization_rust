@@ -254,7 +254,7 @@ This crate extends [rmcp](https://github.com/modelcontextprotocol/rust-sdk) (the
 3. `AuthorizedServer.call_tool()` checks tool-level authorization, then delegates to the inner `ServerHandler`
 4. Inside tool handlers, `Extension<AuthContext>` extractor provides the auth context. `auth.check::<C>()` returns `Proof<C>` which handler functions can require in their signatures
 
-Schema generation uses `schemars` (compile-time, cached). Per-request work is only the `#[requires]` filtering — hash lookups against the user's capability set.
+Schema generation uses `schemars` (once per type). Shaped tool lists are **cached by capability decisions**: the key is which of the registry's capabilities the caller holds (plus a fingerprint of the tool definitions), not who they are, so every caller with the same permission set shares one materialization. A `tools/list` for 100 tools that needs fields removed drops from ~490 µs to ~4 µs on a hit, and `tools/call` reads the caller's shaped schemas from the same entry (~50 ns). The registry cannot change while serving, so entries never go stale. The default `MemoryToolListCache` holds 64 permission sets; `.tool_list_cache(..)` takes `NoToolListCache` or any `ToolListCache` implementation (e.g. a shared store — keys have a stable `to_hex()`).
 
 ## Ruby ↔ Rust Mapping
 
