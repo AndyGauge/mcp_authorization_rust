@@ -185,6 +185,11 @@ auth.has("admin")              // -> bool (for runtime schema shaping)
 
 Generates `AuthSchemaMetadata` from `#[requires("capability")]` annotations on struct fields or enum variants. Works alongside `#[derive(JsonSchema)]` — does not modify the type.
 
+- **Names follow serde.** Gates match the name in the schema: `rename_all`, `rename` and `#[schemars(rename)]` are honoured.
+- **Every enum representation** — externally tagged (serde's default), internally / adjacently tagged with any tag name, unit-only — has its gated variants removed. `untagged` enums carry no variant names, so `#[requires]` on them is a compile error.
+- **Nested types are gated too.** A field whose type also derives `AuthSchema` — directly or inside `Option`, `Vec`, `Box`, maps, sets — has that type's gates applied inside `$defs`, at any depth and for recursive types. Definitions only reachable through removed fields or variants are dropped, so their shape is not disclosed. Fields whose type is a generic parameter are not traversed.
+- **Fails loudly, never open.** Several `#[requires]` on one item all apply. Misplaced `#[requires]` (tuple field, flattened field, field inside an enum variant, non-string argument) does not compile; a gated type that schemars inlines (`#[schemars(inline)]`), a gated type behind `#[serde(flatten)]`, or two gated types sharing a schema name panics when the tool is registered.
+
 ### `AuthorizedServer<S, A>`
 
 Wraps any rmcp `ServerHandler`. Intercepts `list_tools` to shape schemas per-user and `call_tool` to enforce tool-level gates. Delegates everything else to the inner handler.

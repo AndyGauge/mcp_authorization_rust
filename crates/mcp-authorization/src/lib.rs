@@ -46,6 +46,7 @@
 
 pub mod capability;
 pub mod metadata;
+mod nested;
 pub mod provider;
 pub mod registry;
 pub mod schema;
@@ -57,7 +58,7 @@ mod compile_fail;
 
 // Re-exports for convenience
 pub use capability::{AuthContext, Capability, Proof};
-pub use metadata::{AuthSchemaMetadata, Requirement};
+pub use metadata::{AuthSchemaMetadata, NestedRequirements, Requirement};
 pub use provider::{AsyncAuthFn, AuthProvider, BoxAuthProvider, DenyByDefault};
 pub use registry::{AuthToolDef, AuthToolRegistry, UnknownToolError};
 pub use schema::SchemaShaper;
@@ -77,5 +78,6 @@ pub use schemars;
 /// Paths used by `#[derive(AuthSchema)]`'s generated code. Not public API.
 #[doc(hidden)]
 pub mod __private {
+    pub use crate::nested::{Probe, ViaMetadata, ViaNothing};
     pub use schemars;
 }

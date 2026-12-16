@@ -140,6 +140,8 @@ pub struct Container {
 pub struct Item {
     pub rename: Directional<String>,
     pub flatten: bool,
+    /// `#[serde(skip)]`: absent from the schema in both directions.
+    pub skip: bool,
 }
 
 /// Consume the value of a key we don't interpret (`= expr` or `(..)`).
@@ -212,6 +214,9 @@ impl Item {
                     directional(&meta, &mut this, |lit| Ok(lit.value()))
                 } else if meta.path.is_ident("flatten") {
                     out.flatten = true;
+                    Ok(())
+                } else if meta.path.is_ident("skip") {
+                    out.skip = true;
                     Ok(())
                 } else {
                     skip(&meta)
