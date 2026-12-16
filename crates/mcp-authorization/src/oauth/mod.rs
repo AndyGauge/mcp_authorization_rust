@@ -1,8 +1,9 @@
-//! OAuth 2.1 resource-server support (feature `oauth`, off by default).
+//! OAuth 2.1 resource-server support (feature `oauth`, or `oauth-verify` without
+//! the HTTPS key fetcher; both off by default).
 //!
 //! The resource-server half of [MCP authorization]: a bearer-token layer that
 //! turns a validated access token into the request's
-//! [`AuthContext`](crate::AuthContext).
+//! [`AuthContext`].
 //!
 //! Enabling the feature adds these types; it does not change how a server
 //! behaves until you put [`OAuthLayer`] in front of your HTTP service and
@@ -153,7 +154,7 @@ impl Claims {
 /// What a validated bearer token grants.
 ///
 /// The layer turns `capabilities` into the request's
-/// [`AuthContext`](crate::AuthContext), checks `scopes` against
+/// [`AuthContext`], checks `scopes` against
 /// [`OAuthConfig::require_scopes`], and inserts `extensions` into the request —
 /// e.g. the user id, for handlers that need to know who is calling.
 #[derive(Debug, Clone, Default)]
@@ -574,7 +575,7 @@ impl Challenge {
 }
 
 /// Validates bearer tokens and inserts the resulting
-/// [`AuthContext`](crate::AuthContext) (and, for JWTs, the [`Claims`]; for a
+/// [`AuthContext`] (and, for JWTs, the [`Claims`]; for a
 /// [`TokenVerifier`], its [`Verified::extensions`]) into the request's
 /// extensions. See the [crate docs](crate).
 #[derive(Clone, Debug)]
