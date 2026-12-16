@@ -2,6 +2,8 @@
 name = "workflow-server"
 version = "0.1.0"
 edition = "2021"
+publish = false
+rust-version.workspace = true
 
 [dependencies]
 mcp-authorization = { path = "../../crates/mcp-authorization" }

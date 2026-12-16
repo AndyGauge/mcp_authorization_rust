@@ -1,7 +1,11 @@
 [workspace]
-resolver = "2"
+resolver = "3"
 members = [
     "crates/mcp-authorization",
     "crates/mcp-authorization-macros",
     "examples/workflow-server",
 ]
+
+[workspace.package]
+# rmcp 3 requires 1.88. With resolver 3 the lockfile honours this.
+rust-version = "1.88"

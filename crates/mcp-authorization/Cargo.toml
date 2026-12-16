@@ -2,7 +2,7 @@
 name = "mcp-authorization"
 version = "0.3.0"
 edition = "2021"
-rust-version = "1.88"
+rust-version.workspace = true
 description = "Type-state authorization for MCP tool servers — compile-time proof that auth checks cannot be skipped"
 license = "MIT"
 repository = "https://github.com/AndyGauge/mcp_authorization_rust"
