@@ -44,6 +44,7 @@
 //! // delete_everything(???); // error[E0061]: missing argument
 //! ```
 
+pub mod cache;
 pub mod capability;
 mod enforce;
 pub mod metadata;
@@ -58,6 +59,7 @@ mod shape;
 mod compile_fail;
 
 // Re-exports for convenience
+pub use cache::{MemoryToolListCache, NoToolListCache, ToolListCache, ToolListKey};
 pub use capability::{AuthContext, Capability, IntoCapability, Proof};
 pub use metadata::{AuthSchemaMetadata, NestedRequirements, Requirement};
 pub use provider::{AsyncAuthFn, AuthProvider, BoxAuthProvider, DenyByDefault};

@@ -1,8 +1,10 @@
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, OnceLock};
 
 use schemars::JsonSchema;
 
+use crate::cache::{fnv1a, MemoryToolListCache, ToolListCache, ToolListKey, FNV_OFFSET};
 use crate::capability::{AuthContext, IntoCapability};
 use crate::metadata::{AuthSchemaMetadata, NestedRequirements, Requirement};
 use crate::shape;
@@ -153,6 +155,17 @@ pub struct AuthToolRegistry {
     tools: HashMap<String, AuthToolDef>,
     /// Insertion order for deterministic tool listing
     order: Vec<String>,
+    cache: Arc<dyn ToolListCache>,
+    /// The capability vocabulary and fingerprint, computed on first use and
+    /// reset by every mutation.
+    index: OnceLock<Index>,
+}
+
+struct Index {
+    /// Every capability any gate checks, sorted: bit `i` of a cache key is
+    /// whether the caller holds `vocabulary[i]`.
+    vocabulary: Vec<String>,
+    fingerprint: u64,
 }
 
 impl AuthToolRegistry {
@@ -160,11 +173,85 @@ impl AuthToolRegistry {
         Self {
             tools: HashMap::new(),
             order: Vec::new(),
+            cache: Arc::new(MemoryToolListCache::default()),
+            index: OnceLock::new(),
+        }
+    }
+
+    /// Where shaped tool lists are cached. Defaults to a
+    /// [`MemoryToolListCache`] of [`MemoryToolListCache::DEFAULT_CAPACITY`]
+    /// entries; [`NoToolListCache`](crate::NoToolListCache) disables caching.
+    pub fn set_cache(&mut self, cache: impl ToolListCache + 'static) {
+        self.cache = Arc::new(cache);
+    }
+
+    fn index(&self) -> &Index {
+        self.index.get_or_init(|| {
+            let mut vocabulary = BTreeSet::new();
+            let mut fingerprint = FNV_OFFSET;
+            for name in &self.order {
+                let def = &self.tools[name];
+                vocabulary.extend(def.authorization.iter().map(|c| c.to_string()));
+                // The base tool (schemas included) and every gate, in a stable
+                // encoding, so the fingerprint can key a shared store.
+                let tool = serde_json::to_vec(&def.base_tool).unwrap_or_default();
+                fingerprint = fnv1a(&tool, fingerprint);
+                fingerprint = fnv1a(
+                    def.authorization.as_deref().unwrap_or("").as_bytes(),
+                    fingerprint,
+                );
+                let gates = [
+                    ("", &def.input_requirements),
+                    ("", &def.output_requirements),
+                ]
+                .into_iter()
+                .chain(
+                    def.input_nested
+                        .iter()
+                        .map(|n| (n.definition.as_ref(), &n.requirements)),
+                )
+                .chain(
+                    def.output_nested
+                        .iter()
+                        .map(|n| (n.definition.as_ref(), &n.requirements)),
+                );
+                for (definition, requirements) in gates {
+                    for req in requirements.iter() {
+                        vocabulary.insert(req.capability.to_string());
+                        for part in [definition, &req.name, &req.capability] {
+                            fingerprint = fnv1a(part.as_bytes(), fingerprint);
+                            fingerprint = fnv1a(&[0], fingerprint);
+                        }
+                    }
+                }
+            }
+            Index {
+                vocabulary: vocabulary.into_iter().collect(),
+                fingerprint,
+            }
+        })
+    }
+
+    /// The cache key for `auth`: this registry's fingerprint and which of the
+    /// capabilities it checks `auth` holds. Callers with equal keys see
+    /// identical tool lists.
+    pub fn cache_key(&self, auth: &AuthContext) -> ToolListKey {
+        let index = self.index();
+        let mut decisions = vec![0u64; index.vocabulary.len().div_ceil(64)];
+        for (i, capability) in index.vocabulary.iter().enumerate() {
+            if auth.has(capability) {
+                decisions[i / 64] |= 1 << (i % 64);
+            }
+        }
+        ToolListKey {
+            registry: index.fingerprint,
+            decisions: decisions.into_boxed_slice(),
         }
     }
 
     /// Register a tool with its authorization metadata.
     pub fn register(&mut self, def: AuthToolDef) {
+        self.index = OnceLock::new();
         let name = def.base_tool.name.to_string();
         if !self.tools.contains_key(&name) {
             self.order.push(name.clone());
@@ -198,6 +285,7 @@ impl AuthToolRegistry {
         tool_name: &str,
         capability: impl IntoCapability,
     ) -> Result<(), UnknownToolError> {
+        self.index = OnceLock::new();
         match self.tools.get_mut(tool_name) {
             Some(def) => {
                 def.authorization = Some(capability.into_capability());
@@ -215,6 +303,22 @@ impl AuthToolRegistry {
     /// This is the per-request method, equivalent to `ToolRegistry.tool_classes_for`
     /// in the Ruby gem.
     pub fn materialize(&self, auth: &AuthContext) -> Vec<rmcp::model::Tool> {
+        self.materialized(auth).to_vec()
+    }
+
+    /// Like [`materialize`](Self::materialize), shared: served from the cache
+    /// when a caller with the same capability decisions was seen before.
+    pub fn materialized(&self, auth: &AuthContext) -> Arc<[rmcp::model::Tool]> {
+        let key = self.cache_key(auth);
+        if let Some(tools) = self.cache.get(&key) {
+            return tools;
+        }
+        let tools: Arc<[rmcp::model::Tool]> = self.materialize_uncached(auth).into();
+        self.cache.insert(key, tools.clone());
+        tools
+    }
+
+    fn materialize_uncached(&self, auth: &AuthContext) -> Vec<rmcp::model::Tool> {
         self.order
             .iter()
             .filter_map(|name| {
@@ -270,7 +374,6 @@ impl Default for AuthToolRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
 
     #[derive(serde::Deserialize, JsonSchema)]
     #[allow(dead_code)]
