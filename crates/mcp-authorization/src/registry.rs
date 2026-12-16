@@ -1,12 +1,11 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use schemars::JsonSchema;
-use serde_json::Value;
 
 use crate::capability::AuthContext;
 use crate::metadata::{AuthSchemaMetadata, Requirement};
+use crate::shape;
 
 /// A tool definition with authorization metadata attached.
 ///
@@ -201,39 +200,11 @@ impl AuthToolRegistry {
                 }
 
                 let mut tool = def.base_tool.clone();
-
-                // Shape input schema
-                if !def.input_requirements.is_empty() {
-                    let fields_to_remove: Vec<&str> = def
-                        .input_requirements
-                        .iter()
-                        .filter(|req| !auth.has(&req.capability))
-                        .map(|req| req.name.as_ref())
-                        .collect();
-
-                    if !fields_to_remove.is_empty() {
-                        let mut schema = (*tool.input_schema).clone();
-                        remove_properties(&mut schema, &fields_to_remove);
-                        tool.input_schema = Arc::new(schema);
-                    }
-                }
-
-                // Shape output schema
-                if !def.output_requirements.is_empty() {
-                    if let Some(ref output) = tool.output_schema {
-                        let variants_to_remove: Vec<&str> = def
-                            .output_requirements
-                            .iter()
-                            .filter(|req| !auth.has(&req.capability))
-                            .map(|req| req.name.as_ref())
-                            .collect();
-
-                        if !variants_to_remove.is_empty() {
-                            let mut schema = (**output).clone();
-                            remove_variants(&mut schema, &variants_to_remove);
-                            tool.output_schema = Some(Arc::new(schema));
-                        }
-                    }
+                tool.input_schema =
+                    shape::shape_input(&tool.input_schema, &def.input_requirements, auth);
+                if let Some(output) = &tool.output_schema {
+                    tool.output_schema =
+                        Some(shape::shape_output(output, &def.output_requirements, auth));
                 }
 
                 Some(tool)
@@ -260,55 +231,10 @@ impl Default for AuthToolRegistry {
     }
 }
 
-// Schema manipulation helpers (duplicated from schema.rs to avoid
-// coupling the registry to the generic SchemaShaper)
-
-fn remove_properties(schema: &mut serde_json::Map<String, Value>, fields: &[&str]) {
-    if let Some(Value::Object(props)) = schema.get_mut("properties") {
-        for field in fields {
-            props.remove(*field);
-        }
-    }
-    if let Some(Value::Array(required)) = schema.get_mut("required") {
-        required.retain(|v| v.as_str().is_none_or(|name| !fields.contains(&name)));
-    }
-}
-
-fn remove_variants(schema: &mut serde_json::Map<String, Value>, variants: &[&str]) {
-    for key in &["oneOf", "anyOf"] {
-        if let Some(Value::Array(items)) = schema.get_mut(*key) {
-            items.retain(|item| {
-                let name = variant_name(item);
-                match name {
-                    Some(n) => !variants.contains(&n.as_str()),
-                    None => true,
-                }
-            });
-        }
-    }
-}
-
-fn variant_name(item: &Value) -> Option<String> {
-    let obj = item.as_object()?;
-    if let Some(Value::String(title)) = obj.get("title") {
-        return Some(title.clone());
-    }
-    if let Some(Value::String(ref_str)) = obj.get("$ref") {
-        return ref_str.rsplit('/').next().map(String::from);
-    }
-    if let Some(Value::Object(props)) = obj.get("properties") {
-        if let Some(Value::Object(type_prop)) = props.get("type") {
-            if let Some(Value::String(const_val)) = type_prop.get("const") {
-                return Some(const_val.clone());
-            }
-        }
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     #[derive(serde::Deserialize, JsonSchema)]
     #[allow(dead_code)]
@@ -393,6 +319,23 @@ mod tests {
             .unwrap()
             .contains_key("note"));
         assert_eq!(schema["required"], serde_json::json!(["id"]));
+    }
+
+    #[test]
+    fn registry_and_schema_shaper_agree() {
+        let mut reg = AuthToolRegistry::new();
+        reg.register_typed::<Input, Output>("my_tool", "A tool");
+        for auth in [AuthContext::empty(), AuthContext::new(["admin"])] {
+            let tool = &reg.materialize(&auth)[0];
+            assert_eq!(
+                *tool.input_schema,
+                *crate::SchemaShaper::shape_input::<Input>(&auth)
+            );
+            assert_eq!(
+                **tool.output_schema.as_ref().unwrap(),
+                *crate::SchemaShaper::shape_output::<Output>(&auth)
+            );
+        }
     }
 
     #[test]

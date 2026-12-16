@@ -50,6 +50,7 @@ pub mod provider;
 pub mod registry;
 pub mod schema;
 pub mod server;
+mod shape;
 
 // Re-exports for convenience
 pub use capability::{AuthContext, Capability, Proof};
