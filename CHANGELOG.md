@@ -53,6 +53,17 @@ Upgrade to rmcp 3.
 
 ### Fixed
 
+- **`DenyByDefault` never saw an `AuthContext` inserted by HTTP middleware.**
+  rmcp's streamable HTTP transport puts the request's `http::request::Parts`
+  in the context's extensions, so a value a tower/axum layer inserted is at
+  `parts.extensions` — where nothing looked. Every HTTP caller silently got
+  the empty, least-privileged view, contrary to the docs. With the new `http`
+  feature (default) `DenyByDefault` looks there too.
+- **A servable `AuthorizedServer` is `Clone`, sharing its registry, tool-list
+  cache and provider.** rmcp's HTTP transport builds a handler per session (per
+  request when stateless); cloning one configured server avoids rebuilding the
+  registry and keeps the cache warm.
+
 - **Renamed fields and variants were never hidden.** `#[derive(AuthSchema)]`
   keyed gates on the Rust name, so with `#[serde(rename_all = "camelCase")]`
   a gated `stage_id` (schema name `stageId`) stayed visible to everyone. The

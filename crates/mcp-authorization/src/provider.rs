@@ -49,14 +49,20 @@ pub trait AuthProvider: Send + Sync {
     ) -> impl Future<Output = AuthContext> + Send + 'a;
 }
 
-/// The default provider: use an [`AuthContext`] that middleware injected into
-/// `RequestContext::extensions` if one is present; otherwise resolve to
-/// [`AuthContext::empty`] (deny-by-default).
+/// The default provider: use an [`AuthContext`] that was injected into the
+/// request if one is present; otherwise resolve to [`AuthContext::empty`]
+/// (deny-by-default).
+///
+/// It looks in `RequestContext::extensions`, and — with the `http` feature (on
+/// by default) — in the extensions of the HTTP request, where tower/axum
+/// middleware puts it: rmcp's streamable HTTP transport exposes the request as
+/// [`http::request::Parts`] in the context's extensions, so a value a layer
+/// inserted into the request is found at `parts.extensions`.
 ///
 /// This is what [`AuthorizedServer::deny_by_default`](crate::AuthorizedServer::deny_by_default)
 /// installs. Over stdio (no middleware) it yields the least-privileged view
 /// rather than erroring; behind HTTP middleware that inserts an `AuthContext`,
-/// it transparently picks that up.
+/// it picks that up.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DenyByDefault;
 
@@ -65,13 +71,20 @@ impl AuthProvider for DenyByDefault {
         &self,
         ctx: &RequestContext<RoleServer>,
     ) -> impl Future<Output = AuthContext> + Send {
-        ready(
-            ctx.extensions
-                .get::<AuthContext>()
-                .cloned()
-                .unwrap_or_else(AuthContext::empty),
-        )
+        ready(injected(ctx).cloned().unwrap_or_else(AuthContext::empty))
     }
+}
+
+/// The `AuthContext` injected into the request, if any.
+fn injected(ctx: &RequestContext<RoleServer>) -> Option<&AuthContext> {
+    if let Some(auth) = ctx.extensions.get::<AuthContext>() {
+        return Some(auth);
+    }
+    #[cfg(feature = "http")]
+    if let Some(parts) = ctx.extensions.get::<http::request::Parts>() {
+        return parts.extensions.get::<AuthContext>();
+    }
+    None
 }
 
 impl<F> AuthProvider for F
