@@ -39,6 +39,20 @@ Upgrade to rmcp 3.
   building (before `with_auth` / `deny_by_default`), so every gate is checked
   before the server can serve.
 
+### Fixed
+
+- **Renamed fields and variants were never hidden.** `#[derive(AuthSchema)]`
+  keyed gates on the Rust name, so with `#[serde(rename_all = "camelCase")]`
+  a gated `stage_id` (schema name `stageId`) stayed visible to everyone. The
+  derive now computes the schema name exactly as serde does: `rename_all`
+  (all eight rules), `rename`, directional `rename(serialize, deserialize)`,
+  `#[schemars(rename)]` (which takes priority), and raw identifiers.
+- Misused `#[requires]` is a compile error instead of being silently ignored
+  (which left the item ungated): a non-string argument, a tuple field, a
+  `#[serde(flatten)]` field, or a field inside an enum variant.
+- Several `#[requires]` on one field or variant now all apply (AND); only the
+  first was used before.
+
 ### Changed
 
 - `AuthorizedServer` forwards the full rmcp 3 `ServerHandler` surface:

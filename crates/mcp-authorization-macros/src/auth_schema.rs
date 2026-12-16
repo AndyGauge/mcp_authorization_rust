@@ -1,84 +1,131 @@
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::{Data, DeriveInput, Fields, Lit, Meta};
+use syn::ext::IdentExt;
+use syn::{Attribute, Data, DeriveInput, Fields, LitStr};
+
+use crate::serde_attrs::{Container, Item, RenameRule};
 
 pub fn derive_auth_schema(input: DeriveInput) -> TokenStream {
+    match expand(&input) {
+        Ok(tokens) => tokens,
+        Err(err) => err.to_compile_error(),
+    }
+}
+
+fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let name = &input.ident;
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
+    let container = Container::parse(&input.attrs)?;
 
     let requirements = match &input.data {
-        Data::Struct(data) => extract_struct_requirements(&data.fields),
-        Data::Enum(data) => extract_enum_requirements(data),
+        Data::Struct(data) => struct_requirements(&data.fields, &container)?,
+        Data::Enum(data) => enum_requirements(data, &container)?,
         Data::Union(_) => {
-            return syn::Error::new_spanned(
+            return Err(syn::Error::new_spanned(
                 &input.ident,
                 "AuthSchema cannot be derived for unions",
-            )
-            .to_compile_error();
+            ));
         }
     };
 
-    quote! {
+    Ok(quote! {
         impl #impl_generics ::mcp_authorization::AuthSchemaMetadata for #name #ty_generics #where_clause {
             fn requirements() -> &'static [::mcp_authorization::Requirement] {
                 const REQUIREMENTS: &[::mcp_authorization::Requirement] = &[#(#requirements),*];
                 REQUIREMENTS
             }
         }
+    })
+}
+
+/// One `Requirement` per capability for each schema name of the item. A field
+/// renamed differently per direction appears under both names (removing an
+/// absent property is a no-op); several `#[requires]` mean all are needed.
+fn requirements_for(names: (String, String), caps: &[LitStr]) -> Vec<TokenStream> {
+    let (ser, de) = names;
+    let mut names = vec![ser];
+    if !names.contains(&de) {
+        names.push(de);
     }
-}
-
-/// Extract `#[requires("capability")]` from struct fields.
-fn extract_struct_requirements(fields: &Fields) -> Vec<TokenStream> {
-    let named = match fields {
-        Fields::Named(f) => f,
-        _ => return vec![],
-    };
-
-    named
-        .named
+    names
         .iter()
-        .filter_map(|field| {
-            let field_name = field.ident.as_ref()?;
-            let cap = find_requires_attr(&field.attrs)?;
-            let field_str = field_name.to_string();
-            Some(quote! { ::mcp_authorization::Requirement::new(#field_str, #cap) })
+        .flat_map(|name| {
+            caps.iter()
+                .map(move |cap| quote! { ::mcp_authorization::Requirement::new(#name, #cap) })
         })
         .collect()
 }
 
-/// Extract `#[requires("capability")]` from enum variants.
-fn extract_enum_requirements(data: &syn::DataEnum) -> Vec<TokenStream> {
-    data.variants
-        .iter()
-        .filter_map(|variant| {
-            let cap = find_requires_attr(&variant.attrs)?;
-            let variant_str = variant.ident.to_string();
-            Some(quote! { ::mcp_authorization::Requirement::new(#variant_str, #cap) })
-        })
-        .collect()
-}
-
-/// Look for `#[requires("capability_name")]` in a list of attributes.
-/// Returns the capability name string if found.
-fn find_requires_attr(attrs: &[syn::Attribute]) -> Option<String> {
-    for attr in attrs {
-        if !attr.path().is_ident("requires") {
+/// `#[requires("capability")]` on struct fields.
+fn struct_requirements(fields: &Fields, container: &Container) -> syn::Result<Vec<TokenStream>> {
+    let mut out = Vec::new();
+    for field in fields {
+        let caps = requires_attrs(&field.attrs)?;
+        if caps.is_empty() {
             continue;
         }
-
-        // Parse #[requires("capability_name")]
-        if let Meta::List(meta_list) = &attr.meta {
-            let tokens = meta_list.tokens.clone();
-            if let Ok(Lit::Str(s)) = syn::parse2::<Lit>(tokens) {
-                return Some(s.value());
-            }
+        let Some(ident) = &field.ident else {
+            return Err(syn::Error::new_spanned(
+                field,
+                "#[requires] needs a named field: tuple fields have no schema property to hide",
+            ));
+        };
+        let item = Item::parse(&field.attrs)?;
+        if item.flatten {
+            return Err(syn::Error::new_spanned(
+                field,
+                "#[requires] is not supported on a #[serde(flatten)] field: \
+                 gate the fields of the flattened type instead",
+            ));
         }
+        let names = item.names(
+            &ident.unraw().to_string(),
+            &container.rename_all,
+            RenameRule::apply_to_field,
+        );
+        out.extend(requirements_for(names, &caps));
     }
-    None
+    Ok(out)
 }
 
-#[cfg(test)]
-mod tests {
-    // Proc macro tests are done via integration tests / trybuild
+/// `#[requires("capability")]` on enum variants.
+fn enum_requirements(data: &syn::DataEnum, container: &Container) -> syn::Result<Vec<TokenStream>> {
+    let mut out = Vec::new();
+    for variant in &data.variants {
+        for field in &variant.fields {
+            if !requires_attrs(&field.attrs)?.is_empty() {
+                return Err(syn::Error::new_spanned(
+                    field,
+                    "#[requires] on a field of an enum variant is not supported: \
+                     gate the whole variant, or move the fields into a struct",
+                ));
+            }
+        }
+        let caps = requires_attrs(&variant.attrs)?;
+        if caps.is_empty() {
+            continue;
+        }
+        let item = Item::parse(&variant.attrs)?;
+        let names = item.names(
+            &variant.ident.unraw().to_string(),
+            &container.rename_all,
+            RenameRule::apply_to_variant,
+        );
+        out.extend(requirements_for(names, &caps));
+    }
+    Ok(out)
+}
+
+/// Every `#[requires("capability")]` in `attrs`. Anything else spelled
+/// `#[requires]` is an error: ignoring it would leave the item ungated.
+fn requires_attrs(attrs: &[Attribute]) -> syn::Result<Vec<LitStr>> {
+    attrs
+        .iter()
+        .filter(|attr| attr.path().is_ident("requires"))
+        .map(|attr| {
+            attr.parse_args::<LitStr>().map_err(|_| {
+                syn::Error::new_spanned(attr, "expected #[requires(\"capability_name\")]")
+            })
+        })
+        .collect()
 }

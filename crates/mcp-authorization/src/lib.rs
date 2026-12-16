@@ -52,6 +52,9 @@ pub mod schema;
 pub mod server;
 mod shape;
 
+#[cfg(doctest)]
+mod compile_fail;
+
 // Re-exports for convenience
 pub use capability::{AuthContext, Capability, Proof};
 pub use metadata::{AuthSchemaMetadata, Requirement};
