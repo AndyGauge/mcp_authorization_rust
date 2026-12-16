@@ -58,6 +58,16 @@ Upgrade to rmcp 3.
 - **Gated fields on output structs, and gated variants on input enums, were
   never hidden.** Output shaping only removed variants and input shaping only
   removed properties; both now do both.
+- **Gates inside nested types were never applied, and removed variants'
+  payload types stayed in `$defs`.** A `#[requires]` field of a type used as
+  a field (e.g. `filters: Vec<Filter>`) leaked to everyone, as did the full
+  schema — fields and doc comments — of a gated variant's payload type. The
+  derive now collects the gates of nested types (through `Option`, `Vec`,
+  `Box`, `Arc`, `Rc`, maps, sets and arrays, at any depth, including
+  recursive types), shaping applies them inside `$defs`, and definitions no
+  longer reachable from the root are pruned. (Ruby gem #23.) A gated type
+  that cannot be shaped — inlined by schemars, flattened, or sharing a schema
+  name with another gated type — panics at registration instead of leaking.
 - Misused `#[requires]` is a compile error instead of being silently ignored
   (which left the item ungated): a non-string argument, a tuple field, a
   `#[serde(flatten)]` field, or a field inside an enum variant.
@@ -89,6 +99,8 @@ Upgrade to rmcp 3.
 - `AuthorizedServer::register_def(AuthToolDef)` registers a prebuilt — e.g.
   runtime-generated — tool definition (the Rust counterpart of the Ruby gem's
   `tool_producers`).
+- `NestedRequirements`, `AuthSchemaMetadata::nested_requirements` (default:
+  none), and `AuthToolDef::with_input_nested` / `with_output_nested`.
 - `AsyncAuthFn` and `BoxAuthProvider`.
 - Re-exports `mcp_authorization::rmcp` and `mcp_authorization::schemars`, so
   dependents can use exactly the versions this crate is built against.

@@ -2,12 +2,13 @@
 //! [`SchemaShaper`](crate::SchemaShaper) and
 //! [`AuthToolRegistry::materialize`](crate::AuthToolRegistry::materialize).
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use serde_json::Value;
 
 use crate::capability::AuthContext;
-use crate::metadata::Requirement;
+use crate::metadata::{NestedRequirements, Requirement};
 
 pub(crate) type JsonObject = serde_json::Map<String, Value>;
 
@@ -25,19 +26,89 @@ fn denied<'r>(requirements: &'r [Requirement], auth: &AuthContext) -> Vec<&'r st
 ///
 /// Both kinds of removal apply in both directions: an output may be a struct
 /// with gated fields, and an input may be an enum with gated variants.
+///
+/// `nested` gates apply inside `$defs`. Definitions no longer reachable from
+/// the root afterwards (e.g. the payload type of a removed variant) are
+/// dropped, so their shape is not disclosed either.
 pub(crate) fn shape(
     schema: &Arc<JsonObject>,
     requirements: &[Requirement],
+    nested: &[NestedRequirements],
     auth: &AuthContext,
 ) -> Arc<JsonObject> {
     let names = denied(requirements, auth);
-    if names.is_empty() {
+    let nested: Vec<(&str, Vec<&str>)> = nested
+        .iter()
+        .map(|n| (n.definition.as_ref(), denied(&n.requirements, auth)))
+        .filter(|(_, names)| !names.is_empty())
+        .collect();
+    if names.is_empty() && nested.is_empty() {
         return schema.clone();
     }
     let mut shaped = (**schema).clone();
-    remove_variants(&mut shaped, &names);
-    remove_properties(&mut shaped, &names);
+    remove_gated(&mut shaped, &names);
+    if let Some(Value::Object(defs)) = shaped.get_mut("$defs") {
+        for (definition, names) in &nested {
+            if let Some(Value::Object(def)) = defs.get_mut(*definition) {
+                remove_gated(def, names);
+            }
+        }
+    }
+    prune_unreachable_defs(&mut shaped);
     Arc::new(shaped)
+}
+
+fn remove_gated(schema: &mut JsonObject, names: &[&str]) {
+    remove_variants(schema, names);
+    remove_properties(schema, names);
+}
+
+/// Drop `$defs` entries not reachable from the rest of the schema.
+fn prune_unreachable_defs(schema: &mut JsonObject) {
+    let Some(Value::Object(defs)) = schema.get("$defs") else {
+        return;
+    };
+    let mut pending = Vec::new();
+    for (key, value) in schema.iter() {
+        if key != "$defs" {
+            collect_refs(value, &mut pending);
+        }
+    }
+    let mut reachable = HashSet::new();
+    while let Some(name) = pending.pop() {
+        if let Some(def) = defs.get(&name) {
+            if reachable.insert(name) {
+                collect_refs(def, &mut pending);
+            }
+        }
+    }
+    if let Some(Value::Object(defs)) = schema.get_mut("$defs") {
+        defs.retain(|name, _| reachable.contains(name));
+        if defs.is_empty() {
+            schema.remove("$defs");
+        }
+    }
+}
+
+/// The `$defs` names referenced (as `#/$defs/<name>`) anywhere in `value`.
+fn collect_refs(value: &Value, out: &mut Vec<String>) {
+    match value {
+        Value::Object(obj) => {
+            for (key, value) in obj {
+                match (key.as_str(), value) {
+                    ("$ref", Value::String(reference)) => {
+                        if let Some(name) = reference.strip_prefix("#/$defs/") {
+                            // JSON Pointer escapes: `~1` is `/`, `~0` is `~`.
+                            out.push(name.replace("~1", "/").replace("~0", "~"));
+                        }
+                    }
+                    _ => collect_refs(value, out),
+                }
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|item| collect_refs(item, out)),
+        _ => {}
+    }
 }
 
 /// Remove properties from a JSON Schema object and its `required` array.
@@ -93,30 +164,6 @@ fn remove_variants(schema: &mut JsonObject, variants: &[&str]) {
                 }
                 _ => true,
             });
-        }
-    }
-
-    // Also clean up $defs — remove definitions that are no longer referenced
-    if let Some(Value::Object(defs)) = schema.get("$defs") {
-        let def_names: Vec<String> = defs.keys().cloned().collect();
-        let schema_str = serde_json::to_string(&schema).unwrap_or_default();
-        let unused: Vec<String> = def_names
-            .into_iter()
-            .filter(|name| {
-                let ref_str = format!("#/$defs/{}", name);
-                !schema_str.contains(&ref_str) || variants.contains(&name.as_str())
-            })
-            .collect();
-
-        if !unused.is_empty() {
-            if let Some(Value::Object(defs)) = schema.get_mut("$defs") {
-                for name in &unused {
-                    // Only remove if it's a variant we're filtering
-                    if variants.contains(&name.as_str()) {
-                        defs.remove(name);
-                    }
-                }
-            }
         }
     }
 }

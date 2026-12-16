@@ -4,8 +4,18 @@ use schemars::JsonSchema;
 use serde_json::Value;
 
 use crate::capability::AuthContext;
-use crate::metadata::AuthSchemaMetadata;
+use crate::metadata::{AuthSchemaMetadata, NestedRequirements};
 use crate::shape;
+
+/// The gates of the types nested in `T` (not `T` itself, whose schema is the
+/// root — including when it refers to itself recursively as `#`).
+pub(crate) fn nested<T: JsonSchema + AuthSchemaMetadata>() -> Vec<NestedRequirements> {
+    let mut nested = Vec::new();
+    T::nested_requirements(&mut nested);
+    let root = T::schema_id();
+    nested.retain(|n| n.schema_id != root && !n.requirements.is_empty());
+    nested
+}
 
 /// Shapes JSON Schema at runtime by removing fields or variants that the
 /// current user lacks capabilities for.
@@ -26,7 +36,7 @@ impl SchemaShaper {
         auth: &AuthContext,
     ) -> Arc<serde_json::Map<String, Value>> {
         let full_schema = rmcp::handler::server::tool::schema_for_type::<T>();
-        shape::shape(&full_schema, T::requirements(), auth)
+        shape::shape(&full_schema, T::requirements(), &nested::<T>(), auth)
     }
 
     /// Generate a shaped output schema for type `T`.
@@ -39,7 +49,7 @@ impl SchemaShaper {
         auth: &AuthContext,
     ) -> Arc<serde_json::Map<String, Value>> {
         let full_schema = rmcp::handler::server::tool::schema_for_output::<T>();
-        shape::shape(&full_schema, T::requirements(), auth)
+        shape::shape(&full_schema, T::requirements(), &nested::<T>(), auth)
     }
 }
 

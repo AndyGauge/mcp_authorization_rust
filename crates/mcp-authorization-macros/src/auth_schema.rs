@@ -28,14 +28,58 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         }
     };
 
+    let probes = match &input.data {
+        Data::Struct(data) => field_probes(&data.fields)?,
+        Data::Enum(data) => {
+            let mut probes = Vec::new();
+            for variant in &data.variants {
+                if !Item::parse(&variant.attrs)?.skip {
+                    probes.extend(field_probes(&variant.fields)?);
+                }
+            }
+            probes
+        }
+        Data::Union(_) => unreachable!(),
+    };
+
     Ok(quote! {
         impl #impl_generics ::mcp_authorization::AuthSchemaMetadata for #name #ty_generics #where_clause {
             fn requirements() -> &'static [::mcp_authorization::Requirement] {
                 const REQUIREMENTS: &[::mcp_authorization::Requirement] = &[#(#requirements),*];
                 REQUIREMENTS
             }
+
+            fn nested_requirements(
+                out: &mut ::std::vec::Vec<::mcp_authorization::NestedRequirements>,
+            ) {
+                #[allow(unused_imports)]
+                use ::mcp_authorization::__private::{ViaMetadata as _, ViaNothing as _};
+                #(#probes)*
+                let _ = out;
+            }
         }
     })
+}
+
+/// For each field, collect the gates of its type if that type implements
+/// `AuthSchemaMetadata` (resolved by autoref specialization on `Probe`, so other
+/// types are fine). Flattened types must be ungated: their fields merge into
+/// this schema, where their gates have no definition to apply to.
+fn field_probes(fields: &Fields) -> syn::Result<Vec<TokenStream>> {
+    let mut out = Vec::new();
+    for field in fields {
+        let item = Item::parse(&field.attrs)?;
+        if item.skip {
+            continue;
+        }
+        let ty = &field.ty;
+        out.push(if item.flatten {
+            quote! { (&::mcp_authorization::__private::Probe::<#ty>::new()).assert_flatten_ungated(); }
+        } else {
+            quote! { (&::mcp_authorization::__private::Probe::<#ty>::new()).nested_requirements(out); }
+        });
+    }
+    Ok(out)
 }
 
 /// One `Requirement` per capability for each schema name of the item. A field

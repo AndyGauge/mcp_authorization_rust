@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use schemars::JsonSchema;
 
 use crate::capability::AuthContext;
-use crate::metadata::{AuthSchemaMetadata, Requirement};
+use crate::metadata::{AuthSchemaMetadata, NestedRequirements, Requirement};
 use crate::shape;
 
 /// A tool definition with authorization metadata attached.
@@ -41,6 +41,10 @@ pub struct AuthToolDef {
     pub input_requirements: Cow<'static, [Requirement]>,
     /// Variant-level requirements for output schema shaping
     pub output_requirements: Cow<'static, [Requirement]>,
+    /// Gates of types nested in the input, applied inside its `$defs`
+    pub input_nested: Cow<'static, [NestedRequirements]>,
+    /// Gates of types nested in the output, applied inside its `$defs`
+    pub output_nested: Cow<'static, [NestedRequirements]>,
 }
 
 impl AuthToolDef {
@@ -51,6 +55,8 @@ impl AuthToolDef {
             authorization: None,
             input_requirements: Cow::Borrowed(&[]),
             output_requirements: Cow::Borrowed(&[]),
+            input_nested: Cow::Borrowed(&[]),
+            output_nested: Cow::Borrowed(&[]),
         }
     }
 
@@ -67,6 +73,8 @@ impl AuthToolDef {
         Self::new(tool)
             .with_input_requirements(I::requirements())
             .with_output_requirements(O::requirements())
+            .with_input_nested(crate::schema::nested::<I>())
+            .with_output_nested(crate::schema::nested::<O>())
     }
 
     /// Hide the whole tool from callers who lack `capability`.
@@ -81,6 +89,24 @@ impl AuthToolDef {
         requirements: impl Into<Cow<'static, [Requirement]>>,
     ) -> Self {
         self.input_requirements = requirements.into();
+        self
+    }
+
+    /// Gate fields or variants of types nested in the input, by `$defs` name.
+    pub fn with_input_nested(
+        mut self,
+        nested: impl Into<Cow<'static, [NestedRequirements]>>,
+    ) -> Self {
+        self.input_nested = nested.into();
+        self
+    }
+
+    /// Gate fields or variants of types nested in the output, by `$defs` name.
+    pub fn with_output_nested(
+        mut self,
+        nested: impl Into<Cow<'static, [NestedRequirements]>>,
+    ) -> Self {
+        self.output_nested = nested.into();
         self
     }
 
@@ -200,9 +226,19 @@ impl AuthToolRegistry {
                 }
 
                 let mut tool = def.base_tool.clone();
-                tool.input_schema = shape::shape(&tool.input_schema, &def.input_requirements, auth);
+                tool.input_schema = shape::shape(
+                    &tool.input_schema,
+                    &def.input_requirements,
+                    &def.input_nested,
+                    auth,
+                );
                 if let Some(output) = &tool.output_schema {
-                    tool.output_schema = Some(shape::shape(output, &def.output_requirements, auth));
+                    tool.output_schema = Some(shape::shape(
+                        output,
+                        &def.output_requirements,
+                        &def.output_nested,
+                        auth,
+                    ));
                 }
 
                 Some(tool)
