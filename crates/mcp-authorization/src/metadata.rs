@@ -1,5 +1,7 @@
 use std::borrow::Cow;
 
+use crate::capability::IntoCapability;
+
 /// One gated field or variant: `name` is hidden from callers who lack
 /// `capability`.
 ///
@@ -29,13 +31,10 @@ impl Requirement {
     }
 
     /// A requirement over names built at runtime (e.g. for generated tools).
-    pub fn owned(
-        name: impl Into<Cow<'static, str>>,
-        capability: impl Into<Cow<'static, str>>,
-    ) -> Self {
+    pub fn owned(name: impl Into<Cow<'static, str>>, capability: impl IntoCapability) -> Self {
         Self {
             name: name.into(),
-            capability: capability.into(),
+            capability: capability.into_capability(),
         }
     }
 }

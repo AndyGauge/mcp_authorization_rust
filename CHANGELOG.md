@@ -120,7 +120,13 @@ Upgrade to rmcp 3.
 - `AsyncAuthFn` and `BoxAuthProvider`.
 - Re-exports `mcp_authorization::rmcp` and `mcp_authorization::schemars`, so
   dependents can use exactly the versions this crate is built against.
-- `authorize` / `set_authorization` accept any `Into<Cow<'static, str>>`.
+- **Typed capabilities.** `authorize("tool", ManageWorkflows)` and
+  `#[requires(BackwardRouting)]` accept a `Capability` type, so a misspelled
+  capability is a compile error instead of a gate nobody can pass. Strings
+  still work. `authorize`, `set_authorization`,
+  `AuthToolDef::with_authorization` and `Requirement::owned` take
+  `impl IntoCapability` (a `Capability` type, `&'static str`, `String` or
+  `Cow<'static, str>`).
 
 - End-to-end tests over an in-process rmcp client/server on both the legacy and
   2026-07-28 protocol lifecycles.

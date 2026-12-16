@@ -173,7 +173,7 @@ fn field_probes(fields: &Fields) -> syn::Result<Vec<TokenStream>> {
 /// One `Requirement` per capability for each schema name of the item. A field
 /// renamed differently per direction appears under both names (removing an
 /// absent property is a no-op); several `#[requires]` mean all are needed.
-fn requirements_for(names: (String, String), caps: &[LitStr]) -> Vec<TokenStream> {
+fn requirements_for(names: (String, String), caps: &[TokenStream]) -> Vec<TokenStream> {
     let (ser, de) = names;
     let mut names = vec![ser];
     if !names.contains(&de) {
@@ -255,16 +255,25 @@ fn enum_requirements(data: &syn::DataEnum, container: &Container) -> syn::Result
     Ok(out)
 }
 
-/// Every `#[requires("capability")]` in `attrs`. Anything else spelled
+/// Every `#[requires(..)]` in `attrs`, as a `const` expression for the
+/// capability's wire name: a string literal, or a `Capability` type (whose
+/// `NAME` is used, so a typo is a compile error). Anything else spelled
 /// `#[requires]` is an error: ignoring it would leave the item ungated.
-fn requires_attrs(attrs: &[Attribute]) -> syn::Result<Vec<LitStr>> {
+fn requires_attrs(attrs: &[Attribute]) -> syn::Result<Vec<TokenStream>> {
     attrs
         .iter()
         .filter(|attr| attr.path().is_ident("requires"))
         .map(|attr| {
-            attr.parse_args::<LitStr>().map_err(|_| {
-                syn::Error::new_spanned(attr, "expected #[requires(\"capability_name\")]")
-            })
+            if let Ok(name) = attr.parse_args::<LitStr>() {
+                return Ok(quote! { #name });
+            }
+            match attr.parse_args::<syn::TypePath>() {
+                Ok(ty) => Ok(quote! { <#ty as ::mcp_authorization::Capability>::NAME }),
+                Err(_) => Err(syn::Error::new_spanned(
+                    attr,
+                    "expected #[requires(CapabilityType)] or #[requires(\"capability_name\")]",
+                )),
+            }
         })
         .collect()
 }

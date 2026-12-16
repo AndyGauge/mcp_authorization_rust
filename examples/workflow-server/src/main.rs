@@ -38,10 +38,10 @@ struct AdvanceStepInput {
     /// Target workflow
     pub workflow_id: String,
     /// Target stage for rerouting — only visible to managers
-    #[requires("backward_routing")]
+    #[requires(BackwardRouting)]
     pub stage_id: Option<String>,
     /// Reason for rerouting — only visible to managers
-    #[requires("backward_routing")]
+    #[requires(BackwardRouting)]
     pub reason: Option<String>,
 }
 
@@ -58,7 +58,7 @@ enum AdvanceStepOutput {
         current_stage: String,
     },
     /// Only returned when the user has backward_routing capability
-    #[requires("backward_routing")]
+    #[requires(BackwardRouting)]
     ReroutedSuccess {
         applicant_id: String,
         previous_stage: String,
@@ -163,7 +163,7 @@ async fn main() {
             "advance_step",
             "Advance an applicant in their workflow",
         )
-        .authorize("advance_step", "manage_workflows")
+        .authorize("advance_step", ManageWorkflows)
         .deny_by_default();
 
     eprintln!("Workflow MCP server starting on stdio (deny-by-default auth)...");
