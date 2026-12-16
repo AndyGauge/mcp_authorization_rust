@@ -267,6 +267,29 @@ This crate is the Rust counterpart of [mcp_authorization](https://github.com/onb
 | `@requires(:flag)` on variant | `#[requires("flag")]` on variant | Variant removed from `oneOf` |
 | `can?(:flag)` — runtime, forgettable | `Proof<C>` — compile-time, unforgettable | `error[E0277]` if proof missing |
 
+## Serving over HTTP
+
+With rmcp's streamable HTTP transport, put your authentication in a tower/axum layer that inserts an `AuthContext` into the request's extensions. `.deny_by_default()` finds it there (rmcp exposes the request to the server as `http::request::Parts`; this needs the `http` feature, on by default). Requests without one get the least-privileged view. Rejecting a request outright — a 401 for a bad token — belongs in that layer too.
+
+```rust
+let server = AuthorizedServer::new(WorkflowServer)
+    .register::<AdvanceStepInput, AdvanceStepOutput>("advance_step", "Advance an applicant")
+    .authorize("advance_step", ManageWorkflows)
+    .deny_by_default();
+
+// rmcp builds a handler per session: clone the configured server. Clones share
+// one registry and one tool-list cache.
+let mcp = StreamableHttpService::new(move || Ok(server.clone()), Default::default(), Default::default());
+
+let app = axum::Router::new()
+    .route_service("/mcp", mcp)
+    .layer(axum::middleware::from_fn(|mut req: Request, next: Next| async move {
+        let caps = capabilities_from_bearer(req.headers()).await; // your auth
+        req.extensions_mut().insert(AuthContext::new(caps));
+        next.run(req).await
+    }));
+```
+
 ## Integrating with Existing RBAC
 
 The `AuthContext` interface is deliberately minimal. For systems with complex RBAC (role matrices, action keys, feature flags), construct it from whatever your auth layer provides:

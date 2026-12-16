@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::future::Future;
+use std::sync::Arc;
 
 use rmcp::{
     handler::server::ServerHandler,
@@ -32,7 +33,9 @@ pub struct NoAuth;
 
 /// Typestate marker: an auth source `P` is wired in. Only in this state does
 /// [`AuthorizedServer`] implement [`ServerHandler`].
-pub struct Authorized<P: AuthProvider>(pub(crate) P);
+///
+/// The provider is shared (`Arc`), so a servable server is cheap to clone.
+pub struct Authorized<P: AuthProvider>(pub(crate) Arc<P>);
 
 /// A `ServerHandler` wrapper that adds authorization-based schema shaping.
 ///
@@ -87,7 +90,9 @@ pub struct Authorized<P: AuthProvider>(pub(crate) P);
 /// ```
 pub struct AuthorizedServer<S: ServerHandler, A = NoAuth> {
     inner: S,
-    registry: AuthToolRegistry,
+    /// Shared, so that clones of a servable server (e.g. one per HTTP session)
+    /// share one registry and one tool-list cache. Unique while building.
+    registry: Arc<AuthToolRegistry>,
     /// `authorize` calls, applied (and checked) when the auth source is chosen,
     /// so they work in any order relative to `register`.
     pending_authorizations: Vec<(String, Cow<'static, str>)>,
@@ -118,7 +123,7 @@ impl<S: ServerHandler> AuthorizedServer<S, NoAuth> {
     pub fn new(inner: S) -> Self {
         Self {
             inner,
-            registry: AuthToolRegistry::new(),
+            registry: Arc::new(AuthToolRegistry::new()),
             pending_authorizations: Vec::new(),
             enforcement: Enforcement::default(),
             auth: NoAuth,
@@ -143,7 +148,7 @@ impl<S: ServerHandler> AuthorizedServer<S, NoAuth> {
     /// [`MemoryToolListCache`](crate::MemoryToolListCache);
     /// [`NoToolListCache`](crate::NoToolListCache) disables caching.
     pub fn tool_list_cache(mut self, cache: impl ToolListCache + 'static) -> Self {
-        self.registry.set_cache(cache);
+        self.registry_mut().set_cache(cache);
         self
     }
 
@@ -163,14 +168,15 @@ impl<S: ServerHandler> AuthorizedServer<S, NoAuth> {
         I: JsonSchema + AuthSchemaMetadata + serde::de::DeserializeOwned + 'static,
         O: JsonSchema + AuthSchemaMetadata + serde::Serialize + 'static,
     {
-        self.registry.register_typed::<I, O>(name, description);
+        self.registry_mut()
+            .register_typed::<I, O>(name, description);
         self
     }
 
     /// Register a prebuilt [`AuthToolDef`] — e.g. a tool generated at runtime
     /// whose schema and gates come from configuration rather than Rust types.
     pub fn register_def(mut self, def: AuthToolDef) -> Self {
-        self.registry.register(def);
+        self.registry_mut().register(def);
         self
     }
 
@@ -217,7 +223,7 @@ impl<S: ServerHandler> AuthorizedServer<S, NoAuth> {
     /// registered.
     pub fn with_auth<P: AuthProvider>(mut self, provider: P) -> AuthorizedServer<S, Authorized<P>> {
         for (tool, capability) in std::mem::take(&mut self.pending_authorizations) {
-            if let Err(err) = self.registry.set_authorization(&tool, capability) {
+            if let Err(err) = self.registry_mut().set_authorization(&tool, capability) {
                 panic!("{err}");
             }
         }
@@ -226,7 +232,7 @@ impl<S: ServerHandler> AuthorizedServer<S, NoAuth> {
             registry: self.registry,
             pending_authorizations: Vec::new(),
             enforcement: self.enforcement,
-            auth: Authorized(provider),
+            auth: Authorized(Arc::new(provider)),
         }
     }
 
@@ -238,6 +244,27 @@ impl<S: ServerHandler> AuthorizedServer<S, NoAuth> {
     /// (only ungated tools) rather than an error.
     pub fn deny_by_default(self) -> AuthorizedServer<S, Authorized<DenyByDefault>> {
         self.with_auth(DenyByDefault)
+    }
+
+    fn registry_mut(&mut self) -> &mut AuthToolRegistry {
+        // Only a servable server can be cloned, so the builder's is unique.
+        Arc::get_mut(&mut self.registry).expect("the registry is not shared while building")
+    }
+}
+
+/// Cloning shares the registry, its tool-list cache and the auth provider;
+/// only the inner handler is cloned. Transports that build a handler per
+/// session (e.g. `StreamableHttpService`'s factory) should clone one
+/// configured server rather than rebuild it.
+impl<S: ServerHandler + Clone, P: AuthProvider> Clone for AuthorizedServer<S, Authorized<P>> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+            registry: self.registry.clone(),
+            pending_authorizations: Vec::new(),
+            enforcement: self.enforcement,
+            auth: Authorized(self.auth.0.clone()),
+        }
     }
 }
 
