@@ -83,6 +83,9 @@ pub struct Authorized<P: AuthProvider>(pub(crate) P);
 pub struct AuthorizedServer<S: ServerHandler, A = NoAuth> {
     inner: S,
     registry: AuthToolRegistry,
+    /// `authorize` calls, applied (and checked) when the auth source is chosen,
+    /// so they work in any order relative to `register`.
+    pending_authorizations: Vec<(String, Cow<'static, str>)>,
     auth: A,
 }
 
@@ -94,13 +97,11 @@ impl<S: ServerHandler> AuthorizedServer<S, NoAuth> {
         Self {
             inner,
             registry: AuthToolRegistry::new(),
+            pending_authorizations: Vec::new(),
             auth: NoAuth,
         }
     }
-}
 
-// Builder operations available in any auth state.
-impl<S: ServerHandler, A> AuthorizedServer<S, A> {
     /// Register a tool with typed input/output for schema generation and
     /// authorization metadata.
     pub fn register<I, O>(mut self, name: impl Into<String>, description: impl Into<String>) -> Self
@@ -120,9 +121,29 @@ impl<S: ServerHandler, A> AuthorizedServer<S, A> {
     }
 
     /// Set tool-level authorization for a named tool. The tool is hidden from
-    /// `list_tools` if the request's `AuthContext` lacks this capability.
-    pub fn authorize(mut self, tool_name: &str, capability: impl Into<Cow<'static, str>>) -> Self {
-        self.registry.set_authorization(tool_name, capability);
+    /// `list_tools` — and its calls rejected — if the request's `AuthContext`
+    /// lacks this capability.
+    ///
+    /// May be called before or after the tool's `register`. The name is checked
+    /// when the auth source is chosen: an unknown name **panics** there, since
+    /// silently ignoring a typo would leave the intended tool ungated.
+    ///
+    /// ```should_panic
+    /// # use mcp_authorization::AuthorizedServer;
+    /// # use rmcp::{handler::server::ServerHandler, model::ServerConfig};
+    /// # struct Inner;
+    /// # impl ServerHandler for Inner { fn get_info(&self) -> ServerConfig { ServerConfig::default() } }
+    /// AuthorizedServer::new(Inner)
+    ///     .authorize("advnce_step", "manage_workflows") // typo: no such tool
+    ///     .deny_by_default(); // panics
+    /// ```
+    pub fn authorize(
+        mut self,
+        tool_name: impl Into<String>,
+        capability: impl Into<Cow<'static, str>>,
+    ) -> Self {
+        self.pending_authorizations
+            .push((tool_name.into(), capability.into()));
         self
     }
 
@@ -132,10 +153,21 @@ impl<S: ServerHandler, A> AuthorizedServer<S, A> {
     ///
     /// `provider` is anything implementing [`AuthProvider`], including a closure
     /// `Fn(&RequestContext<RoleServer>) -> AuthContext`.
-    pub fn with_auth<P: AuthProvider>(self, provider: P) -> AuthorizedServer<S, Authorized<P>> {
+    ///
+    /// # Panics
+    ///
+    /// If an [`authorize`](Self::authorize) call names a tool that was never
+    /// registered.
+    pub fn with_auth<P: AuthProvider>(mut self, provider: P) -> AuthorizedServer<S, Authorized<P>> {
+        for (tool, capability) in std::mem::take(&mut self.pending_authorizations) {
+            if let Err(err) = self.registry.set_authorization(&tool, capability) {
+                panic!("{err}");
+            }
+        }
         AuthorizedServer {
             inner: self.inner,
             registry: self.registry,
+            pending_authorizations: Vec::new(),
             auth: Authorized(provider),
         }
     }
@@ -149,7 +181,11 @@ impl<S: ServerHandler, A> AuthorizedServer<S, A> {
     pub fn deny_by_default(self) -> AuthorizedServer<S, Authorized<DenyByDefault>> {
         self.with_auth(DenyByDefault)
     }
+}
 
+// Accessors available in any auth state. Registration is only possible while
+// building (`NoAuth`), so every gate is checked before the server can serve.
+impl<S: ServerHandler, A> AuthorizedServer<S, A> {
     /// Get a reference to the inner handler.
     pub fn inner(&self) -> &S {
         &self.inner

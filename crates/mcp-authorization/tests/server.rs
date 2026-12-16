@@ -77,9 +77,10 @@ fn connect_with(
     provider: impl AuthProvider + 'static,
     version: ProtocolVersion,
 ) -> RunningService<RoleClient, Client> {
+    // `authorize` before `register` on purpose: order must not matter.
     let server = AuthorizedServer::new(Inner)
-        .register::<Input, Output>("gated", "Needs manage")
         .authorize("gated", "manage")
+        .register::<Input, Output>("gated", "Needs manage")
         .register::<Input, Output>("open", "Anyone")
         .with_auth(provider);
 
@@ -175,4 +176,13 @@ async fn boxed_provider_chosen_at_runtime() {
         assert_eq!(names(&tools), expected);
         client.cancel().await.unwrap();
     }
+}
+
+#[test]
+#[should_panic(expected = "authorize(\"gatd\")")]
+fn unknown_tool_in_authorize_panics_before_serving() {
+    let _ = AuthorizedServer::new(Inner)
+        .register::<Input, Output>("gated", "Needs manage")
+        .authorize("gatd", "manage")
+        .deny_by_default();
 }

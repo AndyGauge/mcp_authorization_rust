@@ -55,7 +55,7 @@ pub mod server;
 pub use capability::{AuthContext, Capability, Proof};
 pub use metadata::{AuthSchemaMetadata, Requirement};
 pub use provider::{AsyncAuthFn, AuthProvider, BoxAuthProvider, DenyByDefault};
-pub use registry::{AuthToolDef, AuthToolRegistry};
+pub use registry::{AuthToolDef, AuthToolRegistry, UnknownToolError};
 pub use schema::SchemaShaper;
 pub use server::{Authorized, AuthorizedServer, NoAuth, ReadyToServe};
 
