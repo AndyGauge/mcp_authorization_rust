@@ -10,13 +10,24 @@ readme = "../../README.md"
 keywords = ["mcp", "authorization", "schema", "type-state"]
 categories = ["authentication", "web-programming"]
 
+[package.metadata.docs.rs]
+# Document the optional `oauth` module too.
+all-features = true
+
 [dependencies]
+bytes = { version = "1", optional = true }
 http = { version = "1", optional = true }
+http-body-util = { version = "0.1", optional = true }
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"], optional = true }
 mcp-authorization-macros = { version = "=0.1.2", path = "../mcp-authorization-macros" }
 rmcp = { version = "3.15", features = ["server"] }
 schemars = "1.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.157"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"], optional = true }
+tokio = { version = "1", features = ["sync"], optional = true }
+tower-layer = { version = "0.3", optional = true }
+tower-service = { version = "0.3", optional = true }
 
 [features]
 default = ["http"]
@@ -24,8 +35,25 @@ default = ["http"]
 # inserted into the request, which rmcp's streamable HTTP transport exposes as
 # `http::request::Parts`. Types only: no transport, no I/O.
 http = ["dep:http"]
+# OAuth 2.1 resource-server support (`mcp_authorization::oauth`): a tower layer
+# that validates bearer tokens and turns their scopes into the AuthContext,
+# plus protected resource metadata. Includes `RemoteJwks`, which fetches the
+# issuer's keys over HTTPS (reqwest + rustls/aws-lc). Off by default.
+oauth = ["oauth-verify", "dep:reqwest"]
+# `oauth` without the HTTPS key fetcher: supply keys via `KeySource` /
+# `StaticKeys` (e.g. with your own HTTP client). Pure-Rust crypto only.
+oauth-verify = [
+    "http",
+    "dep:bytes",
+    "dep:http-body-util",
+    "dep:jsonwebtoken",
+    "dep:tokio",
+    "dep:tower-layer",
+    "dep:tower-service",
+]
 
 [dev-dependencies]
+p256 = { version = "0.14", features = ["pem"] }
 bytes = "1"
 http = "1"
 http-body-util = "0.1"

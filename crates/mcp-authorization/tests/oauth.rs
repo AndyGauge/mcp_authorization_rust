@@ -1,5 +1,7 @@
 //! Bearer-token validation, challenges and metadata.
 
+#![cfg(feature = "oauth")]
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -8,10 +10,10 @@ use bytes::Bytes;
 use http::{header, Request, Response, StatusCode};
 use http_body_util::{BodyExt, Full};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
-use mcp_authorization::AuthContext;
-use mcp_authorization_oauth::{
+use mcp_authorization::oauth::{
     Claims, MetadataService, OAuthConfig, OAuthLayer, RemoteJwks, StaticKeys,
 };
+use mcp_authorization::AuthContext;
 use p256::elliptic_curve::sec1::ToSec1Point;
 use p256::pkcs8::EncodePrivateKey;
 use serde_json::{json, Value};

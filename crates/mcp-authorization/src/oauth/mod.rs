@@ -1,9 +1,15 @@
-//! # mcp-authorization-oauth
+//! OAuth 2.1 resource-server support (feature `oauth`, off by default).
 //!
-//! The resource-server half of [MCP authorization] for servers built with
-//! [`mcp-authorization`](mcp_authorization): an OAuth 2.1 bearer-token layer
-//! that turns a validated access token into the request's
-//! [`AuthContext`](mcp_authorization::AuthContext).
+//! The resource-server half of [MCP authorization]: a bearer-token layer that
+//! turns a validated access token into the request's
+//! [`AuthContext`](crate::AuthContext).
+//!
+//! Enabling the feature adds these types; it does not change how a server
+//! behaves until you put [`OAuthLayer`] in front of your HTTP service and
+//! mount [`MetadataService`]. You also need an authorization server that
+//! issues JWT access tokens for your server's URI — this module validates
+//! tokens, it never issues them. stdio servers have no HTTP request to carry
+//! a token, so OAuth applies to HTTP transports only.
 //!
 //! - [`OAuthLayer`] — a tower layer for rmcp's `StreamableHttpService` (or any
 //!   HTTP service). It validates `Authorization: Bearer <jwt>` against the
@@ -18,7 +24,7 @@
 //! - [`MetadataService`] — serves the RFC 9728 protected resource metadata
 //!   document at [`OAuthConfig::metadata_path`].
 //! - [`KeySource`] — where verification keys come from: [`StaticKeys`], or
-//!   [`RemoteJwks`] (feature `reqwest`, default), which fetches and caches the
+//!   [`RemoteJwks`] (feature `oauth`; not in `oauth-verify`), which fetches and caches the
 //!   issuer's JWKS and refetches when a token names an unknown key (rotation).
 //!
 //! The authorization server itself (Auth0, Keycloak, Entra ID, ...) is
@@ -26,7 +32,7 @@
 //!
 //! ```no_run
 //! # async fn run() -> Result<(), Box<dyn std::error::Error>> {
-//! use mcp_authorization_oauth::{MetadataService, OAuthConfig, OAuthLayer, RemoteJwks};
+//! use mcp_authorization::oauth::{MetadataService, OAuthConfig, OAuthLayer, RemoteJwks};
 //!
 //! let keys = RemoteJwks::discover("https://auth.example.com").await?;
 //! let oauth = OAuthConfig::new("https://auth.example.com", "https://mcp.example.com/mcp", keys)
@@ -47,18 +53,18 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
+use crate::AuthContext;
 use bytes::Bytes;
 use http::{header, HeaderMap, HeaderValue, Request, Response, StatusCode};
 use http_body_util::Full;
 use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation};
-use mcp_authorization::AuthContext;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-#[cfg(feature = "reqwest")]
+#[cfg(feature = "oauth")]
 mod remote;
-#[cfg(feature = "reqwest")]
+#[cfg(feature = "oauth")]
 pub use remote::RemoteJwks;
 
 pub use jsonwebtoken;
@@ -458,7 +464,7 @@ impl Challenge {
 }
 
 /// Validates bearer tokens and inserts the resulting
-/// [`AuthContext`](mcp_authorization::AuthContext) (and [`Claims`]) into the
+/// [`AuthContext`](crate::AuthContext) (and [`Claims`]) into the
 /// request's extensions. See the [crate docs](crate).
 #[derive(Clone, Debug)]
 pub struct OAuthLayer {

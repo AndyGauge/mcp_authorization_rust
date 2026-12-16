@@ -307,9 +307,42 @@ let app = axum::Router::new()
     }));
 ```
 
-### OAuth 2.1
+## OAuth 2.1 (optional `oauth` feature)
 
-[`mcp-authorization-oauth`](crates/mcp-authorization-oauth) is that layer for OAuth: it validates bearer tokens against your authorization server's JWKS (issuer, audience, expiry, key rotation), maps scopes to capabilities, answers `401` with the `WWW-Authenticate` challenge MCP clients use to find the authorization server, and serves the protected resource metadata. It is a separate crate so its HTTP/crypto dependencies stay out of the core.
+OAuth is **off by default**. Enabling the feature adds the `mcp_authorization::oauth` module; it changes nothing about how your server behaves until you wire it in.
+
+```toml
+mcp-authorization = { version = "0.3", features = ["oauth"] }
+```
+
+**What the feature handles** — the resource-server half of [MCP authorization](https://modelcontextprotocol.io/specification/draft/basic/authorization):
+
+- `OAuthLayer`, a tower layer that validates `Authorization: Bearer` JWTs against your authorization server's published keys: signature, issuer, audience (must be your server's URI), expiry. It fetches and caches the keys, and refetches when they rotate.
+- The token's scopes become the request's `AuthContext` (or map claims yourself with `capabilities_from`), which `.deny_by_default()` picks up.
+- No token → `401` with the `WWW-Authenticate` challenge MCP clients follow to find where to log in; bad token → `401 invalid_token`; missing a `require_scopes` scope → `403`.
+- `MetadataService`, the protected resource metadata document that challenge points at.
+
+**What you still provide:**
+
+1. **An authorization server** (Auth0, Keycloak, Entra ID, Okta, …) that issues JWT access tokens with your server's URI as the audience and your capability names as scopes. This crate validates tokens; it never issues them.
+2. **An HTTP transport.** OAuth rides on HTTP requests; a stdio server has no token to check.
+3. **Two lines of wiring** — wrap the MCP service in the layer, and mount the metadata document at `metadata_path()`:
+
+```rust
+use mcp_authorization::oauth::{MetadataService, OAuthConfig, OAuthLayer, RemoteJwks};
+
+let keys = RemoteJwks::discover("https://auth.example.com").await?; // finds the issuer's key set
+let oauth = OAuthConfig::new("https://auth.example.com", "https://mcp.example.com/mcp", keys)
+    .scopes_supported(["manage_workflows", "backward_routing"]);
+
+let app = axum::Router::new()
+    .route_service("/mcp", OAuthLayer::new(oauth.clone()).layer(mcp)) // `mcp`: the StreamableHttpService above
+    .route_service(&oauth.metadata_path(), MetadataService::new(&oauth));
+```
+
+Defaults worth knowing: only asymmetric signing algorithms are accepted (HMAC tokens are rejected), each scope maps to a capability of the same name, and requests without a token are rejected — `.allow_anonymous(true)` lets them through with the least-privileged view instead.
+
+`oauth` pulls in `reqwest` with rustls (aws-lc, a C library) to fetch keys. `oauth-verify` is the same without the fetcher — supply keys through `StaticKeys` or your own `KeySource` (e.g. with the HTTP client you already use). Token verification itself is pure Rust (`jsonwebtoken` with `rust_crypto`).
 
 ## Integrating with Existing RBAC
 

@@ -1,15 +1,5 @@
 # Changelog
 
-## mcp-authorization-oauth 0.1.0
-
-New crate: the OAuth 2.1 resource-server half of MCP authorization. A tower
-layer validating bearer JWTs (signature via JWKS, issuer, audience per RFC
-8707, `exp`/`nbf`, asymmetric algorithms only), mapping scopes to an
-`AuthContext`, and answering `401`/`403` with RFC 6750 / RFC 9728
-`WWW-Authenticate` challenges; a service for the protected resource metadata
-document; and `RemoteJwks` (feature `reqwest`, default) with discovery,
-caching and rate-limited refetch on key rotation.
-
 ## 0.3.0
 
 Upgrade to rmcp 3.
@@ -145,6 +135,16 @@ Upgrade to rmcp 3.
 - `AuthorizedServer::register_def(AuthToolDef)` registers a prebuilt — e.g.
   runtime-generated — tool definition (the Rust counterpart of the Ruby gem's
   `tool_producers`).
+- **OAuth 2.1 resource-server support, behind the opt-in `oauth` feature**
+  (`mcp_authorization::oauth`; off by default, and inert until wired in): a
+  tower layer validating bearer JWTs (signature via JWKS, issuer, audience
+  per RFC 8707, `exp`/`nbf`, asymmetric algorithms only), mapping scopes to
+  the `AuthContext`, and answering `401`/`403` with RFC 6750 / RFC 9728
+  `WWW-Authenticate` challenges; a service for the protected resource
+  metadata; and `RemoteJwks` with discovery, caching and rate-limited
+  refetch on key rotation. `oauth-verify` is the same without the HTTPS key
+  fetcher (no reqwest). You still need an authorization server, an HTTP
+  transport, and to mount the layer and metadata route.
 - **Tool groups** (Ruby gem #30/#31): `.group(tool, group)`,
   `.group_summary(..)` and `.group_schemas(..)` present grouped tools as one
   `<group>_tools` facade per group, listing only the tools the caller may use;
