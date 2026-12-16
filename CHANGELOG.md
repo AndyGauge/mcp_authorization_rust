@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0
+## 0.3.0 — 2026-12-16
 
 Upgrade to rmcp 3.
 
@@ -121,12 +121,14 @@ Upgrade to rmcp 3.
 - Raised dependency floors to versions clear of RustSec advisories
   (`serde_json >= 1.0.157`: RUSTSEC-2026-0649/0650/0659).
 - `tokio` is no longer a normal dependency (it was unused by the library).
-- `mcp-authorization` pins `mcp-authorization-macros` exactly (`=0.1.2`):
+- `mcp-authorization` pins `mcp-authorization-macros` exactly (`=0.2.0`):
   the derive's generated code calls into this crate, so the pair must always
   resolve together. Depend on `mcp-authorization` only; it re-exports the
   derive.
-- `mcp-authorization-macros` 0.1.2: moved to `syn` 3, matching the rest of the
-  dependency graph so `syn` is compiled once.
+- `mcp-authorization-macros` 0.2.0: the derive generates code for this
+  release's API, so it is a breaking release of the macros crate too
+  (`mcp-authorization` 0.2.x keeps resolving to macros 0.1.x). Moved to `syn`
+  3, matching the rest of the dependency graph so `syn` is compiled once.
 - The example returns `structuredContent`, as MCP requires when a tool declares
   an output schema.
 
