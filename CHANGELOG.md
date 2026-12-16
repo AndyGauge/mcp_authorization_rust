@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.3.0
+
+Upgrade to rmcp 3.
+
+### Breaking changes
+
+- **Requires rmcp 3.15+ and Rust 1.88+** (rmcp 3's MSRV). rmcp types appear in
+  this crate's public API (`AuthToolDef::base_tool`, `AuthContext::require`,
+  `AuthProvider`), so this is a breaking release.
+- `SchemaShaper::shape_output` returns the schema directly instead of an
+  `Option`: rmcp 3 output-schema generation can no longer fail.
+
+### Changed
+
+- `AuthorizedServer` forwards the full rmcp 3 `ServerHandler` surface:
+  `discover`, `negotiate_initialize`, `supported_protocol_versions`,
+  `subscriptions/listen`, SEP-2663 tasks (`get_task` / `update_task` /
+  `cancel_task`) and SEP-2640 skills. The rmcp 1 task methods are gone.
+- `tools/list` results are marked `cacheScope: private` (SEP-2549). The list is
+  shaped per caller, so no shared cache may serve it to another user.
+- Raised dependency floors to versions clear of RustSec advisories
+  (`serde_json >= 1.0.157`: RUSTSEC-2026-0649/0650/0659).
+- `tokio` is no longer a normal dependency (it was unused by the library).
+- `mcp-authorization-macros` 0.1.2: moved to `syn` 3, matching the rest of the
+  dependency graph so `syn` is compiled once.
+- The example returns `structuredContent`, as MCP requires when a tool declares
+  an output schema.
+
+### Added
+
+- End-to-end tests over an in-process rmcp client/server on both the legacy and
+  2026-07-28 protocol lifecycles.
+
 ## 0.2.1
 
 - Repository moved to https://github.com/AndyGauge/mcp_authorization_rust.

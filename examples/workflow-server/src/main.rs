@@ -5,14 +5,9 @@
 
 use mcp_authorization::{AuthContext, AuthSchema, AuthorizedServer, Capability, Proof};
 use rmcp::{
-    handler::server::{
-        wrapper::Parameters,
-        common::Extension,
-        ServerHandler,
-    },
+    handler::server::{common::Extension, wrapper::Parameters, ServerHandler},
     model::*,
-    tool,
-    ErrorData as McpError, ServiceExt,
+    tool, ErrorData as McpError, ServiceExt,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -36,6 +31,7 @@ impl Capability for BackwardRouting {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Deserialize, JsonSchema, AuthSchema)]
+#[allow(dead_code)] // illustrative fields the demo handler does not read
 struct AdvanceStepInput {
     /// The applicant to advance (use fetch_latest_applicant to get this)
     pub applicant_id: String,
@@ -55,6 +51,7 @@ struct AdvanceStepInput {
 
 #[derive(Debug, Serialize, JsonSchema, AuthSchema)]
 #[serde(tag = "type")]
+#[allow(dead_code)] // `Error` is part of the advertised schema, unused by the demo
 enum AdvanceStepOutput {
     Success {
         applicant_id: String,
@@ -128,17 +125,18 @@ impl WorkflowServer {
             self.advance_forward(&input)
         };
 
-        let json = serde_json::to_string(&result)
+        let json = serde_json::to_value(&result)
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
 
-        Ok(CallToolResult::success(vec![Content::text(json)]))
+        // The tool declares an output schema, so return structured content.
+        Ok(CallToolResult::structured(json))
     }
 }
 
 #[rmcp::tool_handler]
 impl ServerHandler for WorkflowServer {
-    fn get_info(&self) -> ServerInfo {
-        ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("workflow-server", "0.1.0"))
     }
 }

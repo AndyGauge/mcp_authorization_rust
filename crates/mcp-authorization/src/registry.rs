@@ -56,22 +56,16 @@ impl AuthToolRegistry {
     ///     "Advance an applicant in their workflow",
     /// );
     /// ```
-    pub fn register_typed<I, O>(
-        &mut self,
-        name: impl Into<String>,
-        description: impl Into<String>,
-    ) where
+    pub fn register_typed<I, O>(&mut self, name: impl Into<String>, description: impl Into<String>)
+    where
         I: JsonSchema + AuthSchemaMetadata + serde::de::DeserializeOwned + 'static,
         O: JsonSchema + AuthSchemaMetadata + serde::Serialize + 'static,
     {
         let name = name.into();
         let full_input = rmcp::handler::server::tool::schema_for_type::<I>();
-        let full_output = rmcp::handler::server::tool::schema_for_output::<O>().ok();
-
-        let mut tool = rmcp::model::Tool::new(name.clone(), description.into(), full_input);
-        if let Some(output) = full_output {
-            tool = tool.with_raw_output_schema(output);
-        }
+        let full_output = rmcp::handler::server::tool::schema_for_output::<O>();
+        let tool = rmcp::model::Tool::new(name.clone(), description.into(), full_input)
+            .with_raw_output_schema(full_output);
 
         self.register(AuthToolDef {
             base_tool: tool,
@@ -148,9 +142,9 @@ impl AuthToolRegistry {
 
     /// Check if a tool is visible to the given auth context.
     pub fn is_visible(&self, tool_name: &str, auth: &AuthContext) -> bool {
-        self.tools.get(tool_name).map_or(false, |def| {
-            def.authorization.map_or(true, |cap| auth.has(cap))
-        })
+        self.tools
+            .get(tool_name)
+            .is_some_and(|def| def.authorization.is_none_or(|cap| auth.has(cap)))
     }
 
     /// Get a tool definition by name (unshaped).
@@ -175,7 +169,7 @@ fn remove_properties(schema: &mut serde_json::Map<String, Value>, fields: &[&str
         }
     }
     if let Some(Value::Array(required)) = schema.get_mut("required") {
-        required.retain(|v| v.as_str().map_or(true, |name| !fields.contains(&name)));
+        required.retain(|v| v.as_str().is_none_or(|name| !fields.contains(&name)));
     }
 }
 

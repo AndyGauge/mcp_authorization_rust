@@ -10,8 +10,11 @@ pub fn derive_auth_schema(input: DeriveInput) -> TokenStream {
         Data::Struct(data) => extract_struct_requirements(&data.fields),
         Data::Enum(data) => extract_enum_requirements(data),
         Data::Union(_) => {
-            return syn::Error::new_spanned(&input.ident, "AuthSchema cannot be derived for unions")
-                .to_compile_error();
+            return syn::Error::new_spanned(
+                &input.ident,
+                "AuthSchema cannot be derived for unions",
+            )
+            .to_compile_error();
         }
     };
 
@@ -66,10 +69,8 @@ fn find_requires_attr(attrs: &[syn::Attribute]) -> Option<String> {
         // Parse #[requires("capability_name")]
         if let Meta::List(meta_list) = &attr.meta {
             let tokens = meta_list.tokens.clone();
-            if let Ok(lit) = syn::parse2::<Lit>(tokens) {
-                if let Lit::Str(s) = lit {
-                    return Some(s.value());
-                }
+            if let Ok(Lit::Str(s)) = syn::parse2::<Lit>(tokens) {
+                return Some(s.value());
             }
         }
     }
