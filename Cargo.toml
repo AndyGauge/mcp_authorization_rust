@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/mcp-authorization",
     "crates/mcp-authorization-macros",
+    "crates/mcp-authorization-oauth",
     "examples/workflow-server",
 ]
 
