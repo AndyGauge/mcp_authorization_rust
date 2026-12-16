@@ -10,13 +10,10 @@ use rmcp::{
     ErrorData as McpError,
 };
 use schemars::JsonSchema;
-use serde_json::Value;
 
-use crate::enforce;
 use crate::metadata::AuthSchemaMetadata;
 use crate::provider::{AuthProvider, DenyByDefault};
 use crate::registry::{AuthToolDef, AuthToolRegistry};
-use crate::shape::{self, JsonObject};
 
 /// Typestate marker: no auth source has been chosen yet.
 ///
@@ -89,24 +86,7 @@ pub struct AuthorizedServer<S: ServerHandler, A = NoAuth> {
     /// `authorize` calls, applied (and checked) when the auth source is chosen,
     /// so they work in any order relative to `register`.
     pending_authorizations: Vec<(String, Cow<'static, str>)>,
-    enforcement: Enforcement,
     auth: A,
-}
-
-/// How strictly calls are checked against the caller's shaped schema.
-#[derive(Debug, Clone, Copy)]
-struct Enforcement {
-    reject_unknown_input_keys: bool,
-    project_output: bool,
-}
-
-impl Default for Enforcement {
-    fn default() -> Self {
-        Self {
-            reject_unknown_input_keys: true,
-            project_output: true,
-        }
-    }
 }
 
 impl<S: ServerHandler> AuthorizedServer<S, NoAuth> {
@@ -118,31 +98,8 @@ impl<S: ServerHandler> AuthorizedServer<S, NoAuth> {
             inner,
             registry: AuthToolRegistry::new(),
             pending_authorizations: Vec::new(),
-            enforcement: Enforcement::default(),
             auth: NoAuth,
         }
-    }
-
-    /// Whether a `tools/call` carrying a key outside the caller's input schema
-    /// — undeclared, or gated behind a capability the caller lacks — is
-    /// **rejected** (the default) or has those keys silently **stripped**.
-    ///
-    /// Either way the handler never sees them. Rejecting is the default because
-    /// stripping makes an invented filter indistinguishable from no filter: the
-    /// call "succeeds" on unfiltered data. A rejection is returned in-band
-    /// (`isError: true`) with a message written for the model.
-    pub fn reject_unknown_input_keys(mut self, reject: bool) -> Self {
-        self.enforcement.reject_unknown_input_keys = reject;
-        self
-    }
-
-    /// Whether a tool's `structuredContent` is projected onto the caller's
-    /// output schema (the default): fields the caller may not see are removed,
-    /// and a result in a form the caller may not see (e.g. a gated variant) is
-    /// withheld and replaced by an error.
-    pub fn project_output(mut self, project: bool) -> Self {
-        self.enforcement.project_output = project;
-        self
     }
 
     /// Register a tool with typed input/output for schema generation and
@@ -211,7 +168,6 @@ impl<S: ServerHandler> AuthorizedServer<S, NoAuth> {
             inner: self.inner,
             registry: self.registry,
             pending_authorizations: Vec::new(),
-            enforcement: self.enforcement,
             auth: Authorized(provider),
         }
     }
@@ -239,37 +195,6 @@ impl<S: ServerHandler, A> AuthorizedServer<S, A> {
     pub fn registry(&self) -> &AuthToolRegistry {
         &self.registry
     }
-}
-
-/// Project a successful result's `structuredContent` onto the caller's output
-/// schema. A text block that mirrors the structured value (as
-/// `CallToolResult::structured` writes it) is rewritten to match; other content
-/// is the handler's responsibility.
-fn project_result(tool: &str, mut result: CallToolResult, schema: &JsonObject) -> CallToolResult {
-    if result.is_error == Some(true) {
-        return result;
-    }
-    let Some(structured) = result.structured_content.as_mut() else {
-        return result;
-    };
-    let original = structured.clone();
-    let violations = enforce::project(structured, schema);
-    if !violations.unmatched.is_empty() {
-        return CallToolResult::error(vec![ContentBlock::text(format!(
-            "{tool}: the result is not in a form this caller may see, so it was withheld."
-        ))]);
-    }
-    if *structured != original {
-        let projected = structured.to_string();
-        for block in &mut result.content {
-            if let ContentBlock::Text(text) = block {
-                if serde_json::from_str::<Value>(&text.text).ok().as_ref() == Some(&original) {
-                    text.text = projected.clone();
-                }
-            }
-        }
-    }
-    result
 }
 
 /// Sealed marker for "this server has an auth source and may be served".
@@ -308,68 +233,20 @@ impl<S: ServerHandler, P: AuthProvider + 'static> ServerHandler
 
     async fn call_tool(
         &self,
-        mut request: CallToolRequestParams,
+        request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
         // Always enforce tool-level visibility against the resolved context
         // (previously skipped when no context was present — a silent gap).
         let auth = self.auth.0.auth_for(&context).await;
-        let def = match self.registry.get(&request.name) {
-            Some(def) if self.registry.is_visible(&request.name, &auth) => def,
-            _ => {
-                return Err(McpError::new(
-                    ErrorCode::METHOD_NOT_FOUND,
-                    format!("tool not found: {}", request.name),
-                    None,
-                ))
-            }
-        };
-
-        // The schema *is* the boundary: project the arguments onto the
-        // caller's own input schema before the handler runs.
-        let input_schema = shape::shape(
-            &def.base_tool.input_schema,
-            &def.input_requirements,
-            &def.input_nested,
-            &auth,
-        );
-        let had_arguments = request.arguments.is_some();
-        let mut arguments = Value::Object(request.arguments.take().unwrap_or_default());
-        let violations = enforce::project(&mut arguments, &input_schema);
-        let rejected = !violations.missing.is_empty()
-            || !violations.unmatched.is_empty()
-            || (self.enforcement.reject_unknown_input_keys && !violations.unknown.is_empty());
-        if rejected {
-            let message = enforce::rejection_message(
-                &request.name,
-                &violations,
-                &enforce::accepted_keys(&input_schema),
-            );
-            return Ok(CallToolResult::error(vec![ContentBlock::text(message)]).into());
+        if !self.registry.is_visible(&request.name, &auth) {
+            return Err(McpError::new(
+                ErrorCode::METHOD_NOT_FOUND,
+                format!("tool not found: {}", request.name),
+                None,
+            ));
         }
-        if let Value::Object(arguments) = arguments {
-            if had_arguments || !arguments.is_empty() {
-                request.arguments = Some(arguments);
-            }
-        }
-
-        let name = request.name.clone();
-        let response = self.inner.call_tool(request, context).await?;
-        if !self.enforcement.project_output {
-            return Ok(response);
-        }
-        match (response, &def.base_tool.output_schema) {
-            (CallToolResponse::Complete(result), Some(output_schema)) => {
-                let output_schema = shape::shape(
-                    output_schema,
-                    &def.output_requirements,
-                    &def.output_nested,
-                    &auth,
-                );
-                Ok(project_result(&name, result, &output_schema).into())
-            }
-            (response, _) => Ok(response),
-        }
+        self.inner.call_tool(request, context).await
     }
 
     // --- Delegate everything else to inner ---

@@ -152,17 +152,6 @@ let server = AuthorizedServer::new(WorkflowServer)
 
 The operator's LLM never knows `stage_id` or `reason` exist.
 
-## Enforcement, not just shaping
-
-The caller's shaped schema is also the contract at `tools/call`. Before the handler runs, `AuthorizedServer` projects the arguments onto the **caller's** input schema, at every depth:
-
-- A key outside it — undeclared, or gated behind a capability the caller lacks (deliberately indistinguishable) — **rejects the call**: nothing is executed, and the model gets an in-band error (`isError: true`) naming the rejected and accepted parameters, telling it not to re-run the call without a filter it needs. `.reject_unknown_input_keys(false)` strips such keys silently instead; the handler never sees them either way.
-- A missing required parameter, or a value in no form the caller may use (e.g. a gated enum variant), is rejected the same way.
-
-After the handler returns, its `structuredContent` is projected onto the caller's **output** schema: fields the caller may not see are removed (and a text block mirroring the JSON is rewritten to match), and a result in a form the caller may not see — e.g. a gated variant — is withheld and replaced by an error. `.project_output(false)` turns this off. Free-form `content` the handler writes itself, and results delivered later through tasks, are the handler's responsibility.
-
-So an operator who sends `stage_id` anyway — or a handler bug that returns `ReroutedSuccess` to an operator — still cannot cross the boundary. `Proof<C>` makes the handler's own branching uncompilable without the check; enforcement makes the wire contract hold even where the handler doesn't branch. Note that `#[serde(alias)]` names are not part of the schema, so calls must use the schema's names.
-
 ## API Reference
 
 ### `Capability` trait
