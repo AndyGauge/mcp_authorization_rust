@@ -44,20 +44,43 @@
 //! // delete_everything(???); // error[E0061]: missing argument
 //! ```
 
+pub mod cache;
 pub mod capability;
+mod enforce;
 pub mod metadata;
+mod nested;
 pub mod provider;
 pub mod registry;
 pub mod schema;
 pub mod server;
+mod shape;
+
+#[cfg(doctest)]
+mod compile_fail;
 
 // Re-exports for convenience
-pub use capability::{AuthContext, Capability, Proof};
-pub use metadata::AuthSchemaMetadata;
-pub use provider::{AuthProvider, DenyByDefault};
-pub use registry::{AuthToolDef, AuthToolRegistry};
+pub use cache::{MemoryToolListCache, NoToolListCache, ToolListCache, ToolListKey};
+pub use capability::{AuthContext, Capability, IntoCapability, Proof};
+pub use metadata::{AuthSchemaMetadata, NestedRequirements, Requirement};
+pub use provider::{AsyncAuthFn, AuthProvider, BoxAuthProvider, DenyByDefault};
+pub use registry::{AuthToolDef, AuthToolRegistry, UnknownToolError};
 pub use schema::SchemaShaper;
 pub use server::{Authorized, AuthorizedServer, NoAuth, ReadyToServe};
 
 // Re-export the derive macro
 pub use mcp_authorization_macros::AuthSchema;
+
+/// The rmcp version this crate is built against. rmcp types appear in this
+/// crate's API, so use this re-export (or the same version) to avoid two
+/// copies of rmcp in your dependency graph.
+pub use rmcp;
+
+/// The schemars version this crate is built against.
+pub use schemars;
+
+/// Paths used by `#[derive(AuthSchema)]`'s generated code. Not public API.
+#[doc(hidden)]
+pub mod __private {
+    pub use crate::nested::{Probe, ViaMetadata, ViaNothing};
+    pub use schemars;
+}

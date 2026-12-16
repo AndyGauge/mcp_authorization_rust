@@ -1,4 +1,5 @@
 mod auth_schema;
+mod serde_attrs;
 
 use proc_macro::TokenStream;
 use syn::{parse_macro_input, DeriveInput};
@@ -30,7 +31,7 @@ use syn::{parse_macro_input, DeriveInput};
 ///     ReroutedSuccess { applicant_id: String, previous_stage: String },
 /// }
 /// ```
-#[proc_macro_derive(AuthSchema, attributes(requires))]
+#[proc_macro_derive(AuthSchema, attributes(requires, sensitive))]
 pub fn derive_auth_schema(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     auth_schema::derive_auth_schema(input).into()

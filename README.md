@@ -14,9 +14,11 @@ In Ruby and TypeScript, `can?(:flag)` / `ctx.can(flag)` is a runtime policy chec
 
 | Layer | What it gates | Mechanism |
 |-------|--------------|-----------|
-| **Tool visibility** | Entire tools | `.authorize("tool_name", "capability")` on the server builder |
-| **Input field visibility** | Individual input fields | `#[requires("capability")]` on struct fields |
-| **Output variant visibility** | Union branches in output | `#[requires("capability")]` on enum variants |
+| **Tool visibility** | Entire tools | `.authorize("tool_name", Capability)` on the server builder |
+| **Input field visibility** | Individual input fields | `#[requires(Capability)]` on struct fields |
+| **Output variant visibility** | Union branches in output | `#[requires(Capability)]` on enum variants |
+
+Capabilities can be named by type (`ManageWorkflows`) or by wire name (`"manage_workflows"`). Prefer the type: a typo is then a compile error instead of a gate nobody can pass.
 
 ## Quick Start
 
@@ -54,9 +56,9 @@ impl Capability for BackwardRouting {
 struct AdvanceStepInput {
     pub applicant_id: String,
     pub workflow_id: String,
-    #[requires("backward_routing")]
+    #[requires(BackwardRouting)]
     pub stage_id: Option<String>,       // managers only
-    #[requires("backward_routing")]
+    #[requires(BackwardRouting)]
     pub reason: Option<String>,         // managers only
 }
 
@@ -65,7 +67,7 @@ struct AdvanceStepInput {
 #[serde(tag = "type")]
 enum AdvanceStepOutput {
     Success { applicant_id: String, current_stage: String },
-    #[requires("backward_routing")]
+    #[requires(BackwardRouting)]
     ReroutedSuccess { applicant_id: String, previous_stage: String, current_stage: String },
     Error { code: String, message: String },
 }
@@ -112,7 +114,7 @@ let server = AuthorizedServer::new(WorkflowServer)
         "advance_step",
         "Advance an applicant in their workflow",
     )
-    .authorize("advance_step", "manage_workflows")
+    .authorize("advance_step", ManageWorkflows)
     // Choose where each request's AuthContext comes from. This is also what
     // makes the server a `ServerHandler` — see "Serving" below.
     .deny_by_default();
@@ -152,6 +154,17 @@ let server = AuthorizedServer::new(WorkflowServer)
 
 The operator's LLM never knows `stage_id` or `reason` exist.
 
+## Enforcement, not just shaping
+
+The caller's shaped schema is also the contract at `tools/call`. Before the handler runs, `AuthorizedServer` projects the arguments onto the **caller's** input schema, at every depth:
+
+- A key outside it — undeclared, or gated behind a capability the caller lacks (deliberately indistinguishable) — **rejects the call**: nothing is executed, and the model gets an in-band error (`isError: true`) naming the rejected and accepted parameters, telling it not to re-run the call without a filter it needs. `.reject_unknown_input_keys(false)` strips such keys silently instead; the handler never sees them either way.
+- A missing required parameter, or a value in no form the caller may use (e.g. a gated enum variant), is rejected the same way.
+
+After the handler returns, its `structuredContent` is projected onto the caller's **output** schema: fields the caller may not see are removed (and a text block mirroring the JSON is rewritten to match), and a result in a form the caller may not see — e.g. a gated variant — is withheld and replaced by an error. `.project_output(false)` turns this off. Free-form `content` the handler writes itself, and results delivered later through tasks, are the handler's responsibility.
+
+So an operator who sends `stage_id` anyway — or a handler bug that returns `ReroutedSuccess` to an operator — still cannot cross the boundary. `Proof<C>` makes the handler's own branching uncompilable without the check; enforcement makes the wire contract hold even where the handler doesn't branch. Note that `#[serde(alias)]` names are not part of the schema, so calls must use the schema's names.
+
 ## API Reference
 
 ### `Capability` trait
@@ -185,6 +198,12 @@ auth.has("admin")              // -> bool (for runtime schema shaping)
 
 Generates `AuthSchemaMetadata` from `#[requires("capability")]` annotations on struct fields or enum variants. Works alongside `#[derive(JsonSchema)]` — does not modify the type.
 
+- **Names follow serde.** Gates match the name in the schema: `rename_all`, `rename` and `#[schemars(rename)]` are honoured.
+- **Every enum representation** — externally tagged (serde's default), internally / adjacently tagged with any tag name, unit-only — has its gated variants removed. `untagged` enums carry no variant names, so `#[requires]` on them is a compile error.
+- **Nested types are gated too.** A field whose type also derives `AuthSchema` — directly or inside `Option`, `Vec`, `Box`, maps, sets — has that type's gates applied inside `$defs`, at any depth and for recursive types. Definitions only reachable through removed fields or variants are dropped, so their shape is not disclosed. Fields whose type is a generic parameter are not traversed.
+- **`#[sensitive]`** marks a field or variant `"x-sensitive": true` in the schema — for audit-log redaction — without hiding it. It combines with `#[requires]` and applies inside nested types.
+- **Fails loudly, never open.** Several `#[requires]` on one item all apply. Misplaced `#[requires]` (tuple field, flattened field, field inside an enum variant, non-string argument) does not compile; a gated type that schemars inlines (`#[schemars(inline)]`), a gated type behind `#[serde(flatten)]`, or two gated types sharing a schema name panics when the tool is registered.
+
 ### `AuthorizedServer<S, A>`
 
 Wraps any rmcp `ServerHandler`. Intercepts `list_tools` to shape schemas per-user and `call_tool` to enforce tool-level gates. Delegates everything else to the inner handler.
@@ -195,6 +214,8 @@ AuthorizedServer::new(inner_handler)
     .authorize("tool_name", "required_capability")
     .deny_by_default()  // or .with_auth(provider)
 ```
+
+`authorize` may come before or after the tool's `register`. An `authorize` naming a tool that was never registered panics at `deny_by_default()` / `with_auth(..)` — a typo must not leave the intended tool ungated.
 
 ### Serving — auth is a compile-time requirement
 
@@ -211,7 +232,7 @@ AuthorizedServer::new(handler).with_auth(my_provider).serve(transport)   // ✅
 Two ways to choose an auth source (the `AuthProvider` trait):
 
 - **`.deny_by_default()`** installs `DenyByDefault`: use an `AuthContext` injected into `RequestContext::extensions` by middleware if present, otherwise resolve to `AuthContext::empty()` (no capabilities). An unauthenticated client therefore sees only ungated tools — the least-privileged view — instead of an error. Ideal for stdio / local / dev, and it transparently picks up a middleware-injected context in production.
-- **`.with_auth(provider)`** takes any `AuthProvider`, including a closure `Fn(&RequestContext<RoleServer>) -> AuthContext` — wire it to JWT claims, a DB lookup, or a fixed dev identity.
+- **`.with_auth(provider)`** takes any `AuthProvider` — wire it to JWT claims, a DB lookup, or a fixed dev identity. Resolution is async: implement the trait with `async fn auth_for(..)`, pass a plain closure `Fn(&RequestContext<RoleServer>) -> AuthContext` for synchronous sources, or wrap an async closure in `AsyncAuthFn`. `BoxAuthProvider` erases the type when the provider is chosen at runtime.
 
 Where the context comes from is a *runtime* concern (the same binary may serve stdio in dev and HTTP in prod), so it's a provider/closure seam rather than a cargo feature — the core crate stays transport- and framework-free.
 
@@ -233,7 +254,7 @@ This crate extends [rmcp](https://github.com/modelcontextprotocol/rust-sdk) (the
 3. `AuthorizedServer.call_tool()` checks tool-level authorization, then delegates to the inner `ServerHandler`
 4. Inside tool handlers, `Extension<AuthContext>` extractor provides the auth context. `auth.check::<C>()` returns `Proof<C>` which handler functions can require in their signatures
 
-Schema generation uses `schemars` (compile-time, cached). Per-request work is only the `#[requires]` filtering — hash lookups against the user's capability set.
+Schema generation uses `schemars` (once per type). Shaped tool lists are **cached by capability decisions**: the key is which of the registry's capabilities the caller holds (plus a fingerprint of the tool definitions), not who they are, so every caller with the same permission set shares one materialization. A `tools/list` for 100 tools that needs fields removed drops from ~490 µs to ~4 µs on a hit, and `tools/call` reads the caller's shaped schemas from the same entry (~50 ns). The registry cannot change while serving, so entries never go stale. The default `MemoryToolListCache` holds 64 permission sets; `.tool_list_cache(..)` takes `NoToolListCache` or any `ToolListCache` implementation (e.g. a shared store — keys have a stable `to_hex()`).
 
 ## Ruby ↔ Rust Mapping
 
@@ -245,6 +266,29 @@ This crate is the Rust counterpart of [mcp_authorization](https://github.com/onb
 | `@requires(:flag)` on param | `#[requires("flag")]` on field | Field removed from JSON Schema |
 | `@requires(:flag)` on variant | `#[requires("flag")]` on variant | Variant removed from `oneOf` |
 | `can?(:flag)` — runtime, forgettable | `Proof<C>` — compile-time, unforgettable | `error[E0277]` if proof missing |
+
+## Serving over HTTP
+
+With rmcp's streamable HTTP transport, put your authentication in a tower/axum layer that inserts an `AuthContext` into the request's extensions. `.deny_by_default()` finds it there (rmcp exposes the request to the server as `http::request::Parts`; this needs the `http` feature, on by default). Requests without one get the least-privileged view. Rejecting a request outright — a 401 for a bad token — belongs in that layer too.
+
+```rust
+let server = AuthorizedServer::new(WorkflowServer)
+    .register::<AdvanceStepInput, AdvanceStepOutput>("advance_step", "Advance an applicant")
+    .authorize("advance_step", ManageWorkflows)
+    .deny_by_default();
+
+// rmcp builds a handler per session: clone the configured server. Clones share
+// one registry and one tool-list cache.
+let mcp = StreamableHttpService::new(move || Ok(server.clone()), Default::default(), Default::default());
+
+let app = axum::Router::new()
+    .route_service("/mcp", mcp)
+    .layer(axum::middleware::from_fn(|mut req: Request, next: Next| async move {
+        let caps = capabilities_from_bearer(req.headers()).await; // your auth
+        req.extensions_mut().insert(AuthContext::new(caps));
+        next.run(req).await
+    }));
+```
 
 ## Integrating with Existing RBAC
 

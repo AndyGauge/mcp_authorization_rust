@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::future::Future;
+use std::sync::Arc;
 
 use rmcp::{
     handler::server::ServerHandler,
@@ -10,10 +11,15 @@ use rmcp::{
     ErrorData as McpError,
 };
 use schemars::JsonSchema;
+use serde_json::Value;
 
+use crate::cache::ToolListCache;
+use crate::capability::IntoCapability;
+use crate::enforce;
 use crate::metadata::AuthSchemaMetadata;
 use crate::provider::{AuthProvider, DenyByDefault};
-use crate::registry::AuthToolRegistry;
+use crate::registry::{AuthToolDef, AuthToolRegistry};
+use crate::shape::JsonObject;
 
 /// Typestate marker: no auth source has been chosen yet.
 ///
@@ -27,7 +33,9 @@ pub struct NoAuth;
 
 /// Typestate marker: an auth source `P` is wired in. Only in this state does
 /// [`AuthorizedServer`] implement [`ServerHandler`].
-pub struct Authorized<P: AuthProvider>(pub(crate) P);
+///
+/// The provider is shared (`Arc`), so a servable server is cheap to clone.
+pub struct Authorized<P: AuthProvider>(pub(crate) Arc<P>);
 
 /// A `ServerHandler` wrapper that adds authorization-based schema shaping.
 ///
@@ -82,8 +90,30 @@ pub struct Authorized<P: AuthProvider>(pub(crate) P);
 /// ```
 pub struct AuthorizedServer<S: ServerHandler, A = NoAuth> {
     inner: S,
-    registry: AuthToolRegistry,
+    /// Shared, so that clones of a servable server (e.g. one per HTTP session)
+    /// share one registry and one tool-list cache. Unique while building.
+    registry: Arc<AuthToolRegistry>,
+    /// `authorize` calls, applied (and checked) when the auth source is chosen,
+    /// so they work in any order relative to `register`.
+    pending_authorizations: Vec<(String, Cow<'static, str>)>,
+    enforcement: Enforcement,
     auth: A,
+}
+
+/// How strictly calls are checked against the caller's shaped schema.
+#[derive(Debug, Clone, Copy)]
+struct Enforcement {
+    reject_unknown_input_keys: bool,
+    project_output: bool,
+}
+
+impl Default for Enforcement {
+    fn default() -> Self {
+        Self {
+            reject_unknown_input_keys: true,
+            project_output: true,
+        }
+    }
 }
 
 impl<S: ServerHandler> AuthorizedServer<S, NoAuth> {
@@ -93,14 +123,44 @@ impl<S: ServerHandler> AuthorizedServer<S, NoAuth> {
     pub fn new(inner: S) -> Self {
         Self {
             inner,
-            registry: AuthToolRegistry::new(),
+            registry: Arc::new(AuthToolRegistry::new()),
+            pending_authorizations: Vec::new(),
+            enforcement: Enforcement::default(),
             auth: NoAuth,
         }
     }
-}
 
-// Builder operations available in any auth state.
-impl<S: ServerHandler, A> AuthorizedServer<S, A> {
+    /// Whether a `tools/call` carrying a key outside the caller's input schema
+    /// — undeclared, or gated behind a capability the caller lacks — is
+    /// **rejected** (the default) or has those keys silently **stripped**.
+    ///
+    /// Either way the handler never sees them. Rejecting is the default because
+    /// stripping makes an invented filter indistinguishable from no filter: the
+    /// call "succeeds" on unfiltered data. A rejection is returned in-band
+    /// (`isError: true`) with a message written for the model.
+    pub fn reject_unknown_input_keys(mut self, reject: bool) -> Self {
+        self.enforcement.reject_unknown_input_keys = reject;
+        self
+    }
+
+    /// Where shaped tool lists are cached, keyed by the caller's capability
+    /// decisions (see [`cache`](crate::cache)). Defaults to a
+    /// [`MemoryToolListCache`](crate::MemoryToolListCache);
+    /// [`NoToolListCache`](crate::NoToolListCache) disables caching.
+    pub fn tool_list_cache(mut self, cache: impl ToolListCache + 'static) -> Self {
+        self.registry_mut().set_cache(cache);
+        self
+    }
+
+    /// Whether a tool's `structuredContent` is projected onto the caller's
+    /// output schema (the default): fields the caller may not see are removed,
+    /// and a result in a form the caller may not see (e.g. a gated variant) is
+    /// withheld and replaced by an error.
+    pub fn project_output(mut self, project: bool) -> Self {
+        self.enforcement.project_output = project;
+        self
+    }
+
     /// Register a tool with typed input/output for schema generation and
     /// authorization metadata.
     pub fn register<I, O>(mut self, name: impl Into<String>, description: impl Into<String>) -> Self
@@ -108,14 +168,45 @@ impl<S: ServerHandler, A> AuthorizedServer<S, A> {
         I: JsonSchema + AuthSchemaMetadata + serde::de::DeserializeOwned + 'static,
         O: JsonSchema + AuthSchemaMetadata + serde::Serialize + 'static,
     {
-        self.registry.register_typed::<I, O>(name, description);
+        self.registry_mut()
+            .register_typed::<I, O>(name, description);
+        self
+    }
+
+    /// Register a prebuilt [`AuthToolDef`] — e.g. a tool generated at runtime
+    /// whose schema and gates come from configuration rather than Rust types.
+    pub fn register_def(mut self, def: AuthToolDef) -> Self {
+        self.registry_mut().register(def);
         self
     }
 
     /// Set tool-level authorization for a named tool. The tool is hidden from
-    /// `list_tools` if the request's `AuthContext` lacks this capability.
-    pub fn authorize(mut self, tool_name: &str, capability: &'static str) -> Self {
-        self.registry.set_authorization(tool_name, capability);
+    /// `list_tools` — and its calls rejected — if the request's `AuthContext`
+    /// lacks this capability.
+    ///
+    /// `capability` is a [`Capability`](crate::Capability) type — preferred: a
+    /// typo is a compile error — or its wire name as a string.
+    ///
+    /// May be called before or after the tool's `register`. The name is checked
+    /// when the auth source is chosen: an unknown name **panics** there, since
+    /// silently ignoring a typo would leave the intended tool ungated.
+    ///
+    /// ```should_panic
+    /// # use mcp_authorization::AuthorizedServer;
+    /// # use rmcp::{handler::server::ServerHandler, model::ServerConfig};
+    /// # struct Inner;
+    /// # impl ServerHandler for Inner { fn get_info(&self) -> ServerConfig { ServerConfig::default() } }
+    /// AuthorizedServer::new(Inner)
+    ///     .authorize("advnce_step", "manage_workflows") // typo: no such tool
+    ///     .deny_by_default(); // panics
+    /// ```
+    pub fn authorize(
+        mut self,
+        tool_name: impl Into<String>,
+        capability: impl IntoCapability,
+    ) -> Self {
+        self.pending_authorizations
+            .push((tool_name.into(), capability.into_capability()));
         self
     }
 
@@ -125,11 +216,23 @@ impl<S: ServerHandler, A> AuthorizedServer<S, A> {
     ///
     /// `provider` is anything implementing [`AuthProvider`], including a closure
     /// `Fn(&RequestContext<RoleServer>) -> AuthContext`.
-    pub fn with_auth<P: AuthProvider>(self, provider: P) -> AuthorizedServer<S, Authorized<P>> {
+    ///
+    /// # Panics
+    ///
+    /// If an [`authorize`](Self::authorize) call names a tool that was never
+    /// registered.
+    pub fn with_auth<P: AuthProvider>(mut self, provider: P) -> AuthorizedServer<S, Authorized<P>> {
+        for (tool, capability) in std::mem::take(&mut self.pending_authorizations) {
+            if let Err(err) = self.registry_mut().set_authorization(&tool, capability) {
+                panic!("{err}");
+            }
+        }
         AuthorizedServer {
             inner: self.inner,
             registry: self.registry,
-            auth: Authorized(provider),
+            pending_authorizations: Vec::new(),
+            enforcement: self.enforcement,
+            auth: Authorized(Arc::new(provider)),
         }
     }
 
@@ -143,6 +246,31 @@ impl<S: ServerHandler, A> AuthorizedServer<S, A> {
         self.with_auth(DenyByDefault)
     }
 
+    fn registry_mut(&mut self) -> &mut AuthToolRegistry {
+        // Only a servable server can be cloned, so the builder's is unique.
+        Arc::get_mut(&mut self.registry).expect("the registry is not shared while building")
+    }
+}
+
+/// Cloning shares the registry, its tool-list cache and the auth provider;
+/// only the inner handler is cloned. Transports that build a handler per
+/// session (e.g. `StreamableHttpService`'s factory) should clone one
+/// configured server rather than rebuild it.
+impl<S: ServerHandler + Clone, P: AuthProvider> Clone for AuthorizedServer<S, Authorized<P>> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+            registry: self.registry.clone(),
+            pending_authorizations: Vec::new(),
+            enforcement: self.enforcement,
+            auth: Authorized(self.auth.0.clone()),
+        }
+    }
+}
+
+// Accessors available in any auth state. Registration is only possible while
+// building (`NoAuth`), so every gate is checked before the server can serve.
+impl<S: ServerHandler, A> AuthorizedServer<S, A> {
     /// Get a reference to the inner handler.
     pub fn inner(&self) -> &S {
         &self.inner
@@ -152,6 +280,37 @@ impl<S: ServerHandler, A> AuthorizedServer<S, A> {
     pub fn registry(&self) -> &AuthToolRegistry {
         &self.registry
     }
+}
+
+/// Project a successful result's `structuredContent` onto the caller's output
+/// schema. A text block that mirrors the structured value (as
+/// `CallToolResult::structured` writes it) is rewritten to match; other content
+/// is the handler's responsibility.
+fn project_result(tool: &str, mut result: CallToolResult, schema: &JsonObject) -> CallToolResult {
+    if result.is_error == Some(true) {
+        return result;
+    }
+    let Some(structured) = result.structured_content.as_mut() else {
+        return result;
+    };
+    let original = structured.clone();
+    let violations = enforce::project(structured, schema);
+    if !violations.unmatched.is_empty() {
+        return CallToolResult::error(vec![ContentBlock::text(format!(
+            "{tool}: the result is not in a form this caller may see, so it was withheld."
+        ))]);
+    }
+    if *structured != original {
+        let projected = structured.to_string();
+        for block in &mut result.content {
+            if let ContentBlock::Text(text) = block {
+                if serde_json::from_str::<Value>(&text.text).ok().as_ref() == Some(&original) {
+                    text.text = projected.clone();
+                }
+            }
+        }
+    }
+    result
 }
 
 /// Sealed marker for "this server has an auth source and may be served".
@@ -181,7 +340,7 @@ impl<S: ServerHandler, P: AuthProvider + 'static> ServerHandler
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
         // Resolve via the provider — never errors. No context → deny-by-default.
-        let auth = self.auth.0.auth_for(&context);
+        let auth = self.auth.0.auth_for(&context).await;
         let tools = self.registry.materialize(&auth);
         // The list is shaped per caller, so it must never be served to
         // anyone else from a shared cache (SEP-2549).
@@ -190,20 +349,57 @@ impl<S: ServerHandler, P: AuthProvider + 'static> ServerHandler
 
     async fn call_tool(
         &self,
-        request: CallToolRequestParams,
+        mut request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
         // Always enforce tool-level visibility against the resolved context
         // (previously skipped when no context was present — a silent gap).
-        let auth = self.auth.0.auth_for(&context);
-        if !self.registry.is_visible(&request.name, &auth) {
+        let auth = self.auth.0.auth_for(&context).await;
+        // The caller's own (cached) tool list: a tool is callable iff listed,
+        // and its schemas there are already shaped for this caller.
+        let tools = self.registry.materialized(&auth);
+        let Some(tool) = tools.iter().find(|tool| tool.name == request.name) else {
             return Err(McpError::new(
                 ErrorCode::METHOD_NOT_FOUND,
                 format!("tool not found: {}", request.name),
                 None,
             ));
+        };
+
+        // The schema *is* the boundary: project the arguments onto the
+        // caller's own input schema before the handler runs.
+        let input_schema = &tool.input_schema;
+        let had_arguments = request.arguments.is_some();
+        let mut arguments = Value::Object(request.arguments.take().unwrap_or_default());
+        let violations = enforce::project(&mut arguments, input_schema);
+        let rejected = !violations.missing.is_empty()
+            || !violations.unmatched.is_empty()
+            || (self.enforcement.reject_unknown_input_keys && !violations.unknown.is_empty());
+        if rejected {
+            let message = enforce::rejection_message(
+                &request.name,
+                &violations,
+                &enforce::accepted_keys(input_schema),
+            );
+            return Ok(CallToolResult::error(vec![ContentBlock::text(message)]).into());
         }
-        self.inner.call_tool(request, context).await
+        if let Value::Object(arguments) = arguments {
+            if had_arguments || !arguments.is_empty() {
+                request.arguments = Some(arguments);
+            }
+        }
+
+        let name = request.name.clone();
+        let response = self.inner.call_tool(request, context).await?;
+        if !self.enforcement.project_output {
+            return Ok(response);
+        }
+        match (response, &tool.output_schema) {
+            (CallToolResponse::Complete(result), Some(output_schema)) => {
+                Ok(project_result(&name, result, output_schema).into())
+            }
+            (response, _) => Ok(response),
+        }
     }
 
     // --- Delegate everything else to inner ---

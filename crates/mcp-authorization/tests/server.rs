@@ -1,7 +1,9 @@
 //! End-to-end checks of `AuthorizedServer` over an in-process rmcp
 //! client/server pair, on both the legacy and the 2026-07-28 lifecycle.
 
-use mcp_authorization::{AuthContext, AuthSchema, AuthorizedServer};
+use mcp_authorization::{
+    AsyncAuthFn, AuthContext, AuthProvider, AuthSchema, AuthorizedServer, BoxAuthProvider,
+};
 use rmcp::{
     model::{
         CacheScope, CallToolRequestParams, CallToolResponse, CallToolResult, ClientConfig,
@@ -37,6 +39,11 @@ enum Output {
 
 struct Inner;
 
+struct Manage;
+impl mcp_authorization::Capability for Manage {
+    const NAME: &'static str = "manage";
+}
+
 impl ServerHandler for Inner {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
@@ -65,11 +72,22 @@ fn connect(
     caps: &'static [&'static str],
     version: ProtocolVersion,
 ) -> RunningService<RoleClient, Client> {
+    connect_with(
+        move |_: &RequestContext<RoleServer>| AuthContext::new(caps.iter().copied()),
+        version,
+    )
+}
+
+fn connect_with(
+    provider: impl AuthProvider + 'static,
+    version: ProtocolVersion,
+) -> RunningService<RoleClient, Client> {
+    // `authorize` before `register` on purpose: order must not matter.
     let server = AuthorizedServer::new(Inner)
+        .authorize("gated", Manage)
         .register::<Input, Output>("gated", "Needs manage")
-        .authorize("gated", "manage")
         .register::<Input, Output>("open", "Anyone")
-        .with_auth(move |_: &RequestContext<RoleServer>| AuthContext::new(caps.iter().copied()));
+        .with_auth(provider);
 
     let (server_io, client_io) = tokio::io::duplex(16 * 1024);
     let client = Client(version.clone());
@@ -101,7 +119,14 @@ async fn hides_gated_tool_and_rejects_its_call() {
         assert!(err.to_string().contains("tool not found"), "{err}");
 
         client
-            .call_tool(CallToolRequestParams::new("open"))
+            .call_tool(
+                CallToolRequestParams::new("open").with_arguments(
+                    serde_json::json!({ "id": "1" })
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                ),
+            )
             .await
             .expect("ungated call is delegated to inner");
         client.cancel().await.unwrap();
@@ -135,4 +160,41 @@ async fn shaped_tool_list_is_never_publicly_cacheable() {
     let tools = client.list_tools(None).await.unwrap();
     assert_eq!(tools.cache_scope, Some(CacheScope::Private));
     client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn async_provider_is_awaited() {
+    let provider = AsyncAuthFn(|_: &RequestContext<RoleServer>| async {
+        // Stands in for a database lookup or token introspection.
+        tokio::task::yield_now().await;
+        AuthContext::new(["manage"])
+    });
+    let client = connect_with(provider, ProtocolVersion::V_2026_07_28);
+    let tools = client.list_tools(None).await.unwrap().tools;
+    assert_eq!(names(&tools), ["gated", "open"]);
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn boxed_provider_chosen_at_runtime() {
+    for (privileged, expected) in [(true, vec!["gated", "open"]), (false, vec!["open"])] {
+        let provider = if privileged {
+            BoxAuthProvider::new(|_: &RequestContext<RoleServer>| AuthContext::new(["manage"]))
+        } else {
+            BoxAuthProvider::new(mcp_authorization::DenyByDefault)
+        };
+        let client = connect_with(provider, ProtocolVersion::V_2026_07_28);
+        let tools = client.list_tools(None).await.unwrap().tools;
+        assert_eq!(names(&tools), expected);
+        client.cancel().await.unwrap();
+    }
+}
+
+#[test]
+#[should_panic(expected = "authorize(\"gatd\")")]
+fn unknown_tool_in_authorize_panics_before_serving() {
+    let _ = AuthorizedServer::new(Inner)
+        .register::<Input, Output>("gated", "Needs manage")
+        .authorize("gatd", "manage")
+        .deny_by_default();
 }
