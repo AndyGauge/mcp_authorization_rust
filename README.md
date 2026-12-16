@@ -307,7 +307,7 @@ let app = axum::Router::new()
     }));
 ```
 
-## OAuth 2.1 (optional `oauth` feature)
+## OAuth 2.1 (optional `oauth` / `oauth-verify` features)
 
 OAuth is **off by default**. Enabling the feature adds the `mcp_authorization::oauth` module; it changes nothing about how your server behaves until you wire it in.
 
@@ -340,7 +340,11 @@ let app = axum::Router::new()
     .route_service(&oauth.metadata_path(), MetadataService::new(&oauth));
 ```
 
-**Your own tokens.** If you run your own authorization server and issue opaque tokens (or API keys) stored in a database, implement `TokenVerifier` and use `OAuthConfig::with_verifier` instead — the layer, challenges, scopes and metadata work the same:
+**Your own tokens.** If you run your own authorization server and issue opaque tokens (or API keys) stored in a database, implement `TokenVerifier` and use `OAuthConfig::with_verifier` instead — the layer, challenges, scopes and metadata work the same. Nothing is fetched from another server, so enable `oauth-verify` rather than `oauth` and skip `reqwest`:
+
+```toml
+mcp-authorization = { version = "0.3", features = ["oauth-verify"] }
+```
 
 ```rust
 struct DbTokens(SqlitePool);
@@ -364,7 +368,14 @@ The verifier's `extensions` (here the user id) are inserted into the request for
 
 Defaults worth knowing: only asymmetric signing algorithms are accepted (HMAC tokens are rejected), each scope maps to a capability of the same name, and requests without a token are rejected — `.allow_anonymous(true)` lets them through with the least-privileged view instead.
 
-`oauth` pulls in `reqwest` with rustls (aws-lc, a C library) to fetch keys. `oauth-verify` is the same without the fetcher — supply keys through `StaticKeys` or your own `KeySource` (e.g. with the HTTP client you already use). Token verification itself is pure Rust (`jsonwebtoken` with `rust_crypto`).
+Which feature:
+
+| Feature | Includes | Use it when |
+|---|---|---|
+| `oauth` | everything below, plus `RemoteJwks` (pulls in `reqwest` with rustls, i.e. aws-lc, a C library) | tokens are JWTs from an external authorization server whose keys you fetch over HTTPS |
+| `oauth-verify` | `OAuthLayer`, `MetadataService`, `TokenVerifier` / `with_verifier`, JWT validation with `StaticKeys` or your own `KeySource` | you verify your own tokens, or supply JWT keys yourself (e.g. with the HTTP client you already use) |
+
+Token verification itself is pure Rust (`jsonwebtoken` with `rust_crypto`).
 
 ## Integrating with Existing RBAC
 
