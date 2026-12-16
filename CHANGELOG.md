@@ -39,6 +39,18 @@ Upgrade to rmcp 3.
   building (before `with_auth` / `deny_by_default`), so every gate is checked
   before the server can serve.
 
+- **Calls are enforced against the caller's schema** (Ruby gem #1, #37,
+  #39). Previously `#[requires]` only shaped `tools/list`: a client could send
+  a gated field anyway and the handler received it. Now, before the handler
+  runs, arguments are projected onto the caller's shaped input schema at
+  every depth; an undeclared or gated key, a missing required parameter, or a
+  value in no permitted form (e.g. a gated variant) rejects the call in-band
+  (`isError: true`) without executing it. **Unknown keys are rejected by
+  default** — `.reject_unknown_input_keys(false)` strips them instead.
+  Structured output is projected onto the caller's output schema; a result in
+  a form the caller may not see is withheld (`.project_output(false)` to
+  disable).
+
 ### Fixed
 
 - **Renamed fields and variants were never hidden.** `#[derive(AuthSchema)]`

@@ -45,6 +45,7 @@
 //! ```
 
 pub mod capability;
+mod enforce;
 pub mod metadata;
 mod nested;
 pub mod provider;
