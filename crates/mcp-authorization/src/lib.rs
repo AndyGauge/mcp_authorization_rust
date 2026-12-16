@@ -50,6 +50,8 @@ mod enforce;
 pub mod groups;
 pub mod metadata;
 mod nested;
+#[cfg(feature = "oauth-verify")]
+pub mod oauth;
 pub mod provider;
 pub mod registry;
 pub mod schema;

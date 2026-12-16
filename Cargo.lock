@@ -1009,34 +1009,8 @@ dependencies = [
  "bytes",
  "http",
  "http-body-util",
- "mcp-authorization-macros",
- "rmcp",
- "schemars",
- "serde",
- "serde_json",
- "tokio",
- "tower",
-]
-
-[[package]]
-name = "mcp-authorization-macros"
-version = "0.1.2"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.10",
-]
-
-[[package]]
-name = "mcp-authorization-oauth"
-version = "0.1.0"
-dependencies = [
- "bytes",
- "http",
- "http-body",
- "http-body-util",
  "jsonwebtoken",
- "mcp-authorization",
+ "mcp-authorization-macros",
  "p256",
  "reqwest",
  "rmcp",
@@ -1047,6 +1021,15 @@ dependencies = [
  "tower",
  "tower-layer",
  "tower-service",
+]
+
+[[package]]
+name = "mcp-authorization-macros"
+version = "0.1.2"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]

@@ -1,14 +1,16 @@
 //! The layer in front of rmcp's streamable HTTP transport: a token's scopes
 //! shape what `AuthorizedServer` lists.
 
+#![cfg(feature = "oauth")]
+
 use std::sync::Arc;
 
 use bytes::Bytes;
 use http::{header, Request, StatusCode};
 use http_body_util::{BodyExt, Full};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
+use mcp_authorization::oauth::{OAuthConfig, OAuthLayer, StaticKeys};
 use mcp_authorization::{AuthSchema, AuthorizedServer};
-use mcp_authorization_oauth::{OAuthConfig, OAuthLayer, StaticKeys};
 use p256::elliptic_curve::sec1::ToSec1Point;
 use p256::pkcs8::EncodePrivateKey;
 use rmcp::{

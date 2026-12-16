@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use jsonwebtoken::jwk::JwkSet;
 use tokio::sync::Mutex;
 
-use crate::{BoxFuture, KeyError, KeySource};
+use super::{BoxFuture, KeyError, KeySource};
 
 /// The issuer's JWKS, fetched on first use and cached for
 /// [`ttl`](Self::ttl) (default 1 h). A token naming an unknown key id triggers
