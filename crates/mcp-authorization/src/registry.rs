@@ -66,15 +66,17 @@ impl AuthToolDef {
         I: JsonSchema + AuthSchemaMetadata + serde::de::DeserializeOwned + 'static,
         O: JsonSchema + AuthSchemaMetadata + serde::Serialize + 'static,
     {
-        let full_input = rmcp::handler::server::tool::schema_for_type::<I>();
-        let full_output = rmcp::handler::server::tool::schema_for_output::<O>();
+        let input_nested = crate::schema::nested::<I>();
+        let output_nested = crate::schema::nested::<O>();
+        let full_input = crate::schema::full_input::<I>(&input_nested);
+        let full_output = crate::schema::full_output::<O>(&output_nested);
         let tool = rmcp::model::Tool::new(name.into(), description.into(), full_input)
             .with_raw_output_schema(full_output);
         Self::new(tool)
             .with_input_requirements(I::requirements())
             .with_output_requirements(O::requirements())
-            .with_input_nested(crate::schema::nested::<I>())
-            .with_output_nested(crate::schema::nested::<O>())
+            .with_input_nested(input_nested)
+            .with_output_nested(output_nested)
     }
 
     /// Hide the whole tool from callers who lack `capability`.

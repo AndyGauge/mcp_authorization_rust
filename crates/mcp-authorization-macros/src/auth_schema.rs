@@ -28,6 +28,12 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         }
     };
 
+    let sensitive = match &input.data {
+        Data::Struct(data) => struct_sensitive(&data.fields, &container)?,
+        Data::Enum(data) => enum_sensitive(data, &container)?,
+        Data::Union(_) => unreachable!(),
+    };
+
     let probes = match &input.data {
         Data::Struct(data) => field_probes(&data.fields)?,
         Data::Enum(data) => {
@@ -49,6 +55,10 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 REQUIREMENTS
             }
 
+            fn sensitive() -> &'static [&'static str] {
+                &[#(#sensitive),*]
+            }
+
             fn nested_requirements(
                 out: &mut ::std::vec::Vec<::mcp_authorization::NestedRequirements>,
             ) {
@@ -59,6 +69,84 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             }
         }
     })
+}
+
+/// Whether `attrs` carry `#[sensitive]`. It takes no arguments: an argument
+/// (e.g. a capability, as if it were a gate) is an error rather than ignored.
+fn is_sensitive(attrs: &[Attribute]) -> syn::Result<bool> {
+    let mut found = false;
+    for attr in attrs.iter().filter(|a| a.path().is_ident("sensitive")) {
+        if !matches!(attr.meta, syn::Meta::Path(_)) {
+            return Err(syn::Error::new_spanned(
+                attr,
+                "#[sensitive] takes no arguments; it marks the item for redaction without \
+                 hiding it (use #[requires(..)] to gate it)",
+            ));
+        }
+        found = true;
+    }
+    Ok(found)
+}
+
+/// Both schema names of each `#[sensitive]` field.
+fn struct_sensitive(fields: &Fields, container: &Container) -> syn::Result<Vec<String>> {
+    let mut out = Vec::new();
+    for field in fields {
+        if !is_sensitive(&field.attrs)? {
+            continue;
+        }
+        let Some(ident) = &field.ident else {
+            return Err(syn::Error::new_spanned(
+                field,
+                "#[sensitive] needs a named field: tuple fields have no schema property to mark",
+            ));
+        };
+        let (ser, de) = Item::parse(&field.attrs)?.names(
+            &ident.unraw().to_string(),
+            &container.rename_all,
+            RenameRule::apply_to_field,
+        );
+        out.push(ser.clone());
+        if de != ser {
+            out.push(de);
+        }
+    }
+    Ok(out)
+}
+
+/// Both schema names of each `#[sensitive]` variant.
+fn enum_sensitive(data: &syn::DataEnum, container: &Container) -> syn::Result<Vec<String>> {
+    let mut out = Vec::new();
+    for variant in &data.variants {
+        for field in &variant.fields {
+            if is_sensitive(&field.attrs)? {
+                return Err(syn::Error::new_spanned(
+                    field,
+                    "#[sensitive] on a field of an enum variant is not supported: \
+                     mark the whole variant, or move the fields into a struct",
+                ));
+            }
+        }
+        if !is_sensitive(&variant.attrs)? {
+            continue;
+        }
+        if variant.fields.is_empty() {
+            return Err(syn::Error::new_spanned(
+                variant,
+                "#[sensitive] on a unit variant marks nothing: it carries no data",
+            ));
+        }
+        let (ser, de) = Item::parse(&variant.attrs)?.names(
+            &variant.ident.unraw().to_string(),
+            &container.rename_all,
+            RenameRule::apply_to_variant,
+        );
+        out.push(ser.clone());
+        if de != ser {
+            out.push(de);
+        }
+    }
+    Ok(out)
 }
 
 /// For each field, collect the gates of its type if that type implements
