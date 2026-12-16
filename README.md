@@ -14,9 +14,11 @@ In Ruby and TypeScript, `can?(:flag)` / `ctx.can(flag)` is a runtime policy chec
 
 | Layer | What it gates | Mechanism |
 |-------|--------------|-----------|
-| **Tool visibility** | Entire tools | `.authorize("tool_name", "capability")` on the server builder |
-| **Input field visibility** | Individual input fields | `#[requires("capability")]` on struct fields |
-| **Output variant visibility** | Union branches in output | `#[requires("capability")]` on enum variants |
+| **Tool visibility** | Entire tools | `.authorize("tool_name", Capability)` on the server builder |
+| **Input field visibility** | Individual input fields | `#[requires(Capability)]` on struct fields |
+| **Output variant visibility** | Union branches in output | `#[requires(Capability)]` on enum variants |
+
+Capabilities can be named by type (`ManageWorkflows`) or by wire name (`"manage_workflows"`). Prefer the type: a typo is then a compile error instead of a gate nobody can pass.
 
 ## Quick Start
 
@@ -54,9 +56,9 @@ impl Capability for BackwardRouting {
 struct AdvanceStepInput {
     pub applicant_id: String,
     pub workflow_id: String,
-    #[requires("backward_routing")]
+    #[requires(BackwardRouting)]
     pub stage_id: Option<String>,       // managers only
-    #[requires("backward_routing")]
+    #[requires(BackwardRouting)]
     pub reason: Option<String>,         // managers only
 }
 
@@ -65,7 +67,7 @@ struct AdvanceStepInput {
 #[serde(tag = "type")]
 enum AdvanceStepOutput {
     Success { applicant_id: String, current_stage: String },
-    #[requires("backward_routing")]
+    #[requires(BackwardRouting)]
     ReroutedSuccess { applicant_id: String, previous_stage: String, current_stage: String },
     Error { code: String, message: String },
 }
@@ -112,7 +114,7 @@ let server = AuthorizedServer::new(WorkflowServer)
         "advance_step",
         "Advance an applicant in their workflow",
     )
-    .authorize("advance_step", "manage_workflows")
+    .authorize("advance_step", ManageWorkflows)
     // Choose where each request's AuthContext comes from. This is also what
     // makes the server a `ServerHandler` — see "Serving" below.
     .deny_by_default();

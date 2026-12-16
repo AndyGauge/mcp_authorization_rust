@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -17,6 +18,52 @@ use std::sync::Arc;
 pub trait Capability: Send + Sync + 'static {
     /// The wire name for this capability (matches JWT claims, DB flags, etc.)
     const NAME: &'static str;
+}
+
+/// Anything that names a capability: a [`Capability`] type (by value — a unit
+/// struct is its own value), or its wire name as a string.
+///
+/// Prefer the type: a typo then fails to compile instead of silently naming a
+/// capability nobody holds.
+///
+/// ```
+/// use mcp_authorization::{Capability, IntoCapability};
+///
+/// struct ManageWorkflows;
+/// impl Capability for ManageWorkflows {
+///     const NAME: &'static str = "manage_workflows";
+/// }
+///
+/// assert_eq!(ManageWorkflows.into_capability(), "manage_workflows");
+/// assert_eq!("manage_workflows".into_capability(), "manage_workflows");
+/// ```
+pub trait IntoCapability {
+    /// The capability's wire name.
+    fn into_capability(self) -> Cow<'static, str>;
+}
+
+impl<C: Capability> IntoCapability for C {
+    fn into_capability(self) -> Cow<'static, str> {
+        Cow::Borrowed(C::NAME)
+    }
+}
+
+impl IntoCapability for &'static str {
+    fn into_capability(self) -> Cow<'static, str> {
+        Cow::Borrowed(self)
+    }
+}
+
+impl IntoCapability for String {
+    fn into_capability(self) -> Cow<'static, str> {
+        Cow::Owned(self)
+    }
+}
+
+impl IntoCapability for Cow<'static, str> {
+    fn into_capability(self) -> Cow<'static, str> {
+        self
+    }
 }
 
 /// A zero-sized, compile-time proof that a capability was verified.

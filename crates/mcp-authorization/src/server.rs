@@ -12,6 +12,7 @@ use rmcp::{
 use schemars::JsonSchema;
 use serde_json::Value;
 
+use crate::capability::IntoCapability;
 use crate::enforce;
 use crate::metadata::AuthSchemaMetadata;
 use crate::provider::{AuthProvider, DenyByDefault};
@@ -167,6 +168,9 @@ impl<S: ServerHandler> AuthorizedServer<S, NoAuth> {
     /// `list_tools` — and its calls rejected — if the request's `AuthContext`
     /// lacks this capability.
     ///
+    /// `capability` is a [`Capability`](crate::Capability) type — preferred: a
+    /// typo is a compile error — or its wire name as a string.
+    ///
     /// May be called before or after the tool's `register`. The name is checked
     /// when the auth source is chosen: an unknown name **panics** there, since
     /// silently ignoring a typo would leave the intended tool ungated.
@@ -183,10 +187,10 @@ impl<S: ServerHandler> AuthorizedServer<S, NoAuth> {
     pub fn authorize(
         mut self,
         tool_name: impl Into<String>,
-        capability: impl Into<Cow<'static, str>>,
+        capability: impl IntoCapability,
     ) -> Self {
         self.pending_authorizations
-            .push((tool_name.into(), capability.into()));
+            .push((tool_name.into(), capability.into_capability()));
         self
     }
 

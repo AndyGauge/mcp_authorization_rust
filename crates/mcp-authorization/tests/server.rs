@@ -39,6 +39,11 @@ enum Output {
 
 struct Inner;
 
+struct Manage;
+impl mcp_authorization::Capability for Manage {
+    const NAME: &'static str = "manage";
+}
+
 impl ServerHandler for Inner {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
@@ -79,7 +84,7 @@ fn connect_with(
 ) -> RunningService<RoleClient, Client> {
     // `authorize` before `register` on purpose: order must not matter.
     let server = AuthorizedServer::new(Inner)
-        .authorize("gated", "manage")
+        .authorize("gated", Manage)
         .register::<Input, Output>("gated", "Needs manage")
         .register::<Input, Output>("open", "Anyone")
         .with_auth(provider);

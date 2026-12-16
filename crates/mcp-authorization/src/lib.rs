@@ -58,7 +58,7 @@ mod shape;
 mod compile_fail;
 
 // Re-exports for convenience
-pub use capability::{AuthContext, Capability, Proof};
+pub use capability::{AuthContext, Capability, IntoCapability, Proof};
 pub use metadata::{AuthSchemaMetadata, NestedRequirements, Requirement};
 pub use provider::{AsyncAuthFn, AuthProvider, BoxAuthProvider, DenyByDefault};
 pub use registry::{AuthToolDef, AuthToolRegistry, UnknownToolError};

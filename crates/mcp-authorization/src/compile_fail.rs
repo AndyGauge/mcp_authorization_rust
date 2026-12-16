@@ -6,8 +6,32 @@
 //! ```compile_fail
 //! #[derive(mcp_authorization::AuthSchema)]
 //! struct Input {
-//!     #[requires(admin)] // not a string literal
+//!     #[requires(1)] // neither a capability type nor a string
 //!     secret: Option<String>,
+//! }
+//! ```
+//!
+//! A misspelled capability type:
+//!
+//! ```compile_fail
+//! use mcp_authorization::Capability;
+//! struct BackwardRouting;
+//! impl Capability for BackwardRouting { const NAME: &'static str = "backward_routing"; }
+//!
+//! #[derive(mcp_authorization::AuthSchema)]
+//! struct Input {
+//!     #[requires(BackwardRoutnig)]
+//!     stage_id: Option<String>,
+//! }
+//! ```
+//!
+//! A type that is not a `Capability`:
+//!
+//! ```compile_fail
+//! #[derive(mcp_authorization::AuthSchema)]
+//! struct Input {
+//!     #[requires(String)]
+//!     stage_id: Option<String>,
 //! }
 //! ```
 //!

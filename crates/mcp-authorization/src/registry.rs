@@ -3,7 +3,7 @@ use std::collections::HashMap;
 
 use schemars::JsonSchema;
 
-use crate::capability::AuthContext;
+use crate::capability::{AuthContext, IntoCapability};
 use crate::metadata::{AuthSchemaMetadata, NestedRequirements, Requirement};
 use crate::shape;
 
@@ -80,8 +80,8 @@ impl AuthToolDef {
     }
 
     /// Hide the whole tool from callers who lack `capability`.
-    pub fn with_authorization(mut self, capability: impl Into<Cow<'static, str>>) -> Self {
-        self.authorization = Some(capability.into());
+    pub fn with_authorization(mut self, capability: impl IntoCapability) -> Self {
+        self.authorization = Some(capability.into_capability());
         self
     }
 
@@ -196,11 +196,11 @@ impl AuthToolRegistry {
     pub fn set_authorization(
         &mut self,
         tool_name: &str,
-        capability: impl Into<Cow<'static, str>>,
+        capability: impl IntoCapability,
     ) -> Result<(), UnknownToolError> {
         match self.tools.get_mut(tool_name) {
             Some(def) => {
-                def.authorization = Some(capability.into());
+                def.authorization = Some(capability.into_capability());
                 Ok(())
             }
             None => Err(UnknownToolError {

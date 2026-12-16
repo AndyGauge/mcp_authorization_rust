@@ -220,3 +220,31 @@ fn variant_renames() {
     assert!(!text.contains("rerouted_success"));
     assert!(!text.contains("boom"));
 }
+
+// --- typed capabilities -----------------------------------------------------
+
+struct BackwardRouting;
+impl mcp_authorization::Capability for BackwardRouting {
+    const NAME: &'static str = "backward_routing";
+}
+
+#[derive(Deserialize, JsonSchema, AuthSchema)]
+#[allow(dead_code)]
+struct Typed {
+    id: String,
+    #[requires(BackwardRouting)]
+    stage_id: Option<String>,
+    #[requires(self::BackwardRouting)]
+    reason: Option<String>,
+}
+
+#[test]
+fn requires_accepts_a_capability_type() {
+    assert_eq!(
+        names::<Typed>(),
+        [
+            ("stage_id", "backward_routing"),
+            ("reason", "backward_routing")
+        ]
+    );
+}
