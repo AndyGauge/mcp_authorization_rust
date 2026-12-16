@@ -53,7 +53,7 @@ pub mod server;
 
 // Re-exports for convenience
 pub use capability::{AuthContext, Capability, Proof};
-pub use metadata::AuthSchemaMetadata;
+pub use metadata::{AuthSchemaMetadata, Requirement};
 pub use provider::{AuthProvider, DenyByDefault};
 pub use registry::{AuthToolDef, AuthToolRegistry};
 pub use schema::SchemaShaper;

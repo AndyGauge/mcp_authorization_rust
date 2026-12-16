@@ -19,9 +19,10 @@ pub fn derive_auth_schema(input: DeriveInput) -> TokenStream {
     };
 
     quote! {
-        impl #impl_generics mcp_authorization::AuthSchemaMetadata for #name #ty_generics #where_clause {
-            fn requirements() -> &'static [(&'static str, &'static str)] {
-                &[#(#requirements),*]
+        impl #impl_generics ::mcp_authorization::AuthSchemaMetadata for #name #ty_generics #where_clause {
+            fn requirements() -> &'static [::mcp_authorization::Requirement] {
+                const REQUIREMENTS: &[::mcp_authorization::Requirement] = &[#(#requirements),*];
+                REQUIREMENTS
             }
         }
     }
@@ -41,7 +42,7 @@ fn extract_struct_requirements(fields: &Fields) -> Vec<TokenStream> {
             let field_name = field.ident.as_ref()?;
             let cap = find_requires_attr(&field.attrs)?;
             let field_str = field_name.to_string();
-            Some(quote! { (#field_str, #cap) })
+            Some(quote! { ::mcp_authorization::Requirement::new(#field_str, #cap) })
         })
         .collect()
 }
@@ -53,7 +54,7 @@ fn extract_enum_requirements(data: &syn::DataEnum) -> Vec<TokenStream> {
         .filter_map(|variant| {
             let cap = find_requires_attr(&variant.attrs)?;
             let variant_str = variant.ident.to_string();
-            Some(quote! { (#variant_str, #cap) })
+            Some(quote! { ::mcp_authorization::Requirement::new(#variant_str, #cap) })
         })
         .collect()
 }

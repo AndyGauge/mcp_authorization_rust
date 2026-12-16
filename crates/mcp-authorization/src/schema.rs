@@ -27,14 +27,14 @@ impl SchemaShaper {
         let requirements = T::requirements();
 
         // Fast path: no auth-gated fields
-        if requirements.is_empty() || requirements.iter().all(|(_, cap)| auth.has(cap)) {
+        if requirements.is_empty() || requirements.iter().all(|req| auth.has(&req.capability)) {
             return full_schema;
         }
 
         let fields_to_remove: Vec<&str> = requirements
             .iter()
-            .filter(|(_, cap)| !auth.has(cap))
-            .map(|(field, _)| *field)
+            .filter(|req| !auth.has(&req.capability))
+            .map(|req| req.name.as_ref())
             .collect();
 
         let mut schema = (*full_schema).clone();
@@ -52,14 +52,14 @@ impl SchemaShaper {
         let full_schema = rmcp::handler::server::tool::schema_for_output::<T>();
         let requirements = T::requirements();
 
-        if requirements.is_empty() || requirements.iter().all(|(_, cap)| auth.has(cap)) {
+        if requirements.is_empty() || requirements.iter().all(|req| auth.has(&req.capability)) {
             return full_schema;
         }
 
         let variants_to_remove: Vec<&str> = requirements
             .iter()
-            .filter(|(_, cap)| !auth.has(cap))
-            .map(|(variant, _)| *variant)
+            .filter(|req| !auth.has(&req.capability))
+            .map(|req| req.name.as_ref())
             .collect();
 
         let mut schema = (*full_schema).clone();
@@ -168,7 +168,7 @@ fn variant_name(item: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::AuthSchemaMetadata;
+    use crate::{AuthSchemaMetadata, Requirement};
     use schemars::JsonSchema;
     use serde::{Deserialize, Serialize};
 
@@ -182,8 +182,12 @@ mod tests {
     }
 
     impl AuthSchemaMetadata for TestInput {
-        fn requirements() -> &'static [(&'static str, &'static str)] {
-            &[("secret_field", "view_secrets"), ("admin_field", "admin")]
+        fn requirements() -> &'static [Requirement] {
+            const R: &[Requirement] = &[
+                Requirement::new("secret_field", "view_secrets"),
+                Requirement::new("admin_field", "admin"),
+            ];
+            R
         }
     }
 
@@ -227,7 +231,7 @@ mod tests {
     }
 
     impl AuthSchemaMetadata for NoAuthInput {
-        fn requirements() -> &'static [(&'static str, &'static str)] {
+        fn requirements() -> &'static [Requirement] {
             &[]
         }
     }
@@ -265,8 +269,9 @@ mod tests {
     }
 
     impl AuthSchemaMetadata for TestOutput {
-        fn requirements() -> &'static [(&'static str, &'static str)] {
-            &[("AdminDetail", "admin")]
+        fn requirements() -> &'static [Requirement] {
+            const R: &[Requirement] = &[Requirement::new("AdminDetail", "admin")];
+            R
         }
     }
 
