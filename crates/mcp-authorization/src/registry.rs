@@ -95,6 +95,28 @@ impl AuthToolDef {
     }
 }
 
+/// [`AuthToolRegistry::set_authorization`] named a tool that is not registered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownToolError {
+    /// The name that was not found.
+    pub tool: String,
+    /// The names that are registered.
+    pub registered: Vec<String>,
+}
+
+impl std::fmt::Display for UnknownToolError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "authorize({:?}): no tool of that name is registered, so the gate would be \
+             silently dropped (registered tools: {:?})",
+            self.tool, self.registered
+        )
+    }
+}
+
+impl std::error::Error for UnknownToolError {}
+
 /// Registry of tools with authorization metadata.
 ///
 /// On each request, `materialize` produces per-user tool lists with
@@ -141,9 +163,23 @@ impl AuthToolRegistry {
     }
 
     /// Set tool-level authorization for a named tool.
-    pub fn set_authorization(&mut self, tool_name: &str, capability: impl Into<Cow<'static, str>>) {
-        if let Some(def) = self.tools.get_mut(tool_name) {
-            def.authorization = Some(capability.into());
+    ///
+    /// Fails if no tool of that name is registered: ignoring the call would
+    /// leave the intended tool ungated.
+    pub fn set_authorization(
+        &mut self,
+        tool_name: &str,
+        capability: impl Into<Cow<'static, str>>,
+    ) -> Result<(), UnknownToolError> {
+        match self.tools.get_mut(tool_name) {
+            Some(def) => {
+                def.authorization = Some(capability.into());
+                Ok(())
+            }
+            None => Err(UnknownToolError {
+                tool: tool_name.to_owned(),
+                registered: self.order.clone(),
+            }),
         }
     }
 
@@ -307,7 +343,7 @@ mod tests {
     fn materialize_hides_unauthorized_tools() {
         let mut reg = AuthToolRegistry::new();
         reg.register_typed::<Input, Output>("my_tool", "A tool");
-        reg.set_authorization("my_tool", "admin");
+        reg.set_authorization("my_tool", "admin").unwrap();
 
         let no_auth = AuthContext::new(Vec::<String>::new());
         assert!(reg.materialize(&no_auth).is_empty());
@@ -360,10 +396,19 @@ mod tests {
     }
 
     #[test]
+    fn set_authorization_rejects_unknown_tool() {
+        let mut reg = AuthToolRegistry::new();
+        reg.register_typed::<Input, Output>("my_tool", "A tool");
+        let err = reg.set_authorization("my_tol", "admin").unwrap_err();
+        assert_eq!(err.tool, "my_tol");
+        assert_eq!(err.registered, ["my_tool"]);
+    }
+
+    #[test]
     fn is_visible_checks_tool_authorization() {
         let mut reg = AuthToolRegistry::new();
         reg.register_typed::<Input, Output>("my_tool", "A tool");
-        reg.set_authorization("my_tool", "admin");
+        reg.set_authorization("my_tool", "admin").unwrap();
 
         let no_auth = AuthContext::new(Vec::<String>::new());
         assert!(!reg.is_visible("my_tool", &no_auth));

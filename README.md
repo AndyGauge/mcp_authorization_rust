@@ -196,6 +196,8 @@ AuthorizedServer::new(inner_handler)
     .deny_by_default()  // or .with_auth(provider)
 ```
 
+`authorize` may come before or after the tool's `register`. An `authorize` naming a tool that was never registered panics at `deny_by_default()` / `with_auth(..)` — a typo must not leave the intended tool ungated.
+
 ### Serving — auth is a compile-time requirement
 
 `AuthorizedServer` is a type-state builder. `AuthorizedServer::new(..)` starts in the `NoAuth` state and **deliberately does not implement `ServerHandler`**, so you cannot serve it over any transport until you choose how requests get an `AuthContext`. In the same spirit as `Proof<C>`, forgetting auth is a *build error*, not a runtime panic:

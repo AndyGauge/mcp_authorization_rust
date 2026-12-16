@@ -29,6 +29,16 @@ Upgrade to rmcp 3.
   an async closure in `AsyncAuthFn`. The trait is no longer object safe — use
   `BoxAuthProvider` to choose a provider at runtime.
 
+- **`authorize` no longer fails open.** Previously a typo in the tool name,
+  or calling `authorize` before `register`, silently did nothing and left the
+  tool ungated. Now `authorize` works in either order, and an unknown name
+  **panics** when the auth source is chosen (`with_auth` /
+  `deny_by_default`). `AuthToolRegistry::set_authorization` returns
+  `Result<(), UnknownToolError>`.
+- `register`, `register_def` and `authorize` are only available while
+  building (before `with_auth` / `deny_by_default`), so every gate is checked
+  before the server can serve.
+
 ### Changed
 
 - `AuthorizedServer` forwards the full rmcp 3 `ServerHandler` surface:
