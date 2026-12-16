@@ -188,7 +188,7 @@ impl<S: ServerHandler, P: AuthProvider + 'static> ServerHandler
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
         // Resolve via the provider — never errors. No context → deny-by-default.
-        let auth = self.auth.0.auth_for(&context);
+        let auth = self.auth.0.auth_for(&context).await;
         let tools = self.registry.materialize(&auth);
         // The list is shaped per caller, so it must never be served to
         // anyone else from a shared cache (SEP-2549).
@@ -202,7 +202,7 @@ impl<S: ServerHandler, P: AuthProvider + 'static> ServerHandler
     ) -> Result<CallToolResponse, McpError> {
         // Always enforce tool-level visibility against the resolved context
         // (previously skipped when no context was present — a silent gap).
-        let auth = self.auth.0.auth_for(&context);
+        let auth = self.auth.0.auth_for(&context).await;
         if !self.registry.is_visible(&request.name, &auth) {
             return Err(McpError::new(
                 ErrorCode::METHOD_NOT_FOUND,
