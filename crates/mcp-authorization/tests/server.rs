@@ -114,7 +114,14 @@ async fn hides_gated_tool_and_rejects_its_call() {
         assert!(err.to_string().contains("tool not found"), "{err}");
 
         client
-            .call_tool(CallToolRequestParams::new("open"))
+            .call_tool(
+                CallToolRequestParams::new("open").with_arguments(
+                    serde_json::json!({ "id": "1" })
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                ),
+            )
             .await
             .expect("ungated call is delegated to inner");
         client.cancel().await.unwrap();
