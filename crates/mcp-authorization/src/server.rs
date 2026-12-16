@@ -13,7 +13,7 @@ use schemars::JsonSchema;
 
 use crate::metadata::AuthSchemaMetadata;
 use crate::provider::{AuthProvider, DenyByDefault};
-use crate::registry::AuthToolRegistry;
+use crate::registry::{AuthToolDef, AuthToolRegistry};
 
 /// Typestate marker: no auth source has been chosen yet.
 ///
@@ -112,9 +112,16 @@ impl<S: ServerHandler, A> AuthorizedServer<S, A> {
         self
     }
 
+    /// Register a prebuilt [`AuthToolDef`] — e.g. a tool generated at runtime
+    /// whose schema and gates come from configuration rather than Rust types.
+    pub fn register_def(mut self, def: AuthToolDef) -> Self {
+        self.registry.register(def);
+        self
+    }
+
     /// Set tool-level authorization for a named tool. The tool is hidden from
     /// `list_tools` if the request's `AuthContext` lacks this capability.
-    pub fn authorize(mut self, tool_name: &str, capability: &'static str) -> Self {
+    pub fn authorize(mut self, tool_name: &str, capability: impl Into<Cow<'static, str>>) -> Self {
         self.registry.set_authorization(tool_name, capability);
         self
     }

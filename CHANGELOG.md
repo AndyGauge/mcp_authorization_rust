@@ -11,6 +11,16 @@ Upgrade to rmcp 3.
   `AuthProvider`), so this is a breaking release.
 - `SchemaShaper::shape_output` returns the schema directly instead of an
   `Option`: rmcp 3 output-schema generation can no longer fail.
+- **`AuthSchemaMetadata::requirements()` returns `&'static [Requirement]`**
+  instead of `(&str, &str)` pairs. `Requirement` is `#[non_exhaustive]` and
+  built with `Requirement::new` (const) or `Requirement::owned`. The derive
+  generates the new form; hand-written impls build the table in a `const`
+  item (see the `AuthSchemaMetadata` docs).
+- **`AuthToolDef` is `#[non_exhaustive]`**, so new metadata can be added
+  without a breaking release. Build one with `AuthToolDef::typed::<I, O>(..)`
+  or `AuthToolDef::new(tool)` plus `with_authorization` /
+  `with_input_requirements` / `with_output_requirements`. Its gates are now
+  `Cow`s, so tools generated at runtime can carry owned names.
 
 ### Changed
 
@@ -29,6 +39,11 @@ Upgrade to rmcp 3.
   an output schema.
 
 ### Added
+
+- `AuthorizedServer::register_def(AuthToolDef)` registers a prebuilt — e.g.
+  runtime-generated — tool definition (the Rust counterpart of the Ruby gem's
+  `tool_producers`).
+- `authorize` / `set_authorization` accept any `Into<Cow<'static, str>>`.
 
 - End-to-end tests over an in-process rmcp client/server on both the legacy and
   2026-07-28 protocol lifecycles.

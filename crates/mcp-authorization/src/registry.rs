@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -5,18 +6,93 @@ use schemars::JsonSchema;
 use serde_json::Value;
 
 use crate::capability::AuthContext;
-use crate::metadata::AuthSchemaMetadata;
+use crate::metadata::{AuthSchemaMetadata, Requirement};
 
 /// A tool definition with authorization metadata attached.
+///
+/// Build one from Rust types with [`AuthToolDef::typed`], or from a tool whose
+/// schemas are only known at runtime with [`AuthToolDef::new`] and the
+/// `with_*` methods. It is `#[non_exhaustive]`, so fields may be added without
+/// a breaking release.
+///
+/// ```
+/// use std::sync::Arc;
+/// use mcp_authorization::{AuthToolDef, Requirement};
+///
+/// // A generated tool: schema and gates come from configuration, not types.
+/// let schema = serde_json::json!({
+///     "type": "object",
+///     "properties": { "id": { "type": "string" }, "note": { "type": "string" } },
+/// });
+/// let serde_json::Value::Object(schema) = schema else { unreachable!() };
+/// let tool = rmcp::model::Tool::new("generated", "A generated tool", Arc::new(schema));
+///
+/// let def = AuthToolDef::new(tool)
+///     .with_authorization(String::from("manage"))
+///     .with_input_requirements(vec![Requirement::owned("note", "annotate")]);
+/// ```
+#[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct AuthToolDef {
     /// The base rmcp tool (name, description, full schemas)
     pub base_tool: rmcp::model::Tool,
     /// Tool-level gate: entire tool hidden if user lacks this capability
-    pub authorization: Option<&'static str>,
+    pub authorization: Option<Cow<'static, str>>,
     /// Field-level requirements for input schema shaping
-    pub input_requirements: &'static [(&'static str, &'static str)],
+    pub input_requirements: Cow<'static, [Requirement]>,
     /// Variant-level requirements for output schema shaping
-    pub output_requirements: &'static [(&'static str, &'static str)],
+    pub output_requirements: Cow<'static, [Requirement]>,
+}
+
+impl AuthToolDef {
+    /// A definition for `tool` with no gates.
+    pub fn new(tool: rmcp::model::Tool) -> Self {
+        Self {
+            base_tool: tool,
+            authorization: None,
+            input_requirements: Cow::Borrowed(&[]),
+            output_requirements: Cow::Borrowed(&[]),
+        }
+    }
+
+    /// A definition whose schemas and field/variant gates come from `I` and `O`.
+    pub fn typed<I, O>(name: impl Into<String>, description: impl Into<String>) -> Self
+    where
+        I: JsonSchema + AuthSchemaMetadata + serde::de::DeserializeOwned + 'static,
+        O: JsonSchema + AuthSchemaMetadata + serde::Serialize + 'static,
+    {
+        let full_input = rmcp::handler::server::tool::schema_for_type::<I>();
+        let full_output = rmcp::handler::server::tool::schema_for_output::<O>();
+        let tool = rmcp::model::Tool::new(name.into(), description.into(), full_input)
+            .with_raw_output_schema(full_output);
+        Self::new(tool)
+            .with_input_requirements(I::requirements())
+            .with_output_requirements(O::requirements())
+    }
+
+    /// Hide the whole tool from callers who lack `capability`.
+    pub fn with_authorization(mut self, capability: impl Into<Cow<'static, str>>) -> Self {
+        self.authorization = Some(capability.into());
+        self
+    }
+
+    /// Gate input properties.
+    pub fn with_input_requirements(
+        mut self,
+        requirements: impl Into<Cow<'static, [Requirement]>>,
+    ) -> Self {
+        self.input_requirements = requirements.into();
+        self
+    }
+
+    /// Gate output variants.
+    pub fn with_output_requirements(
+        mut self,
+        requirements: impl Into<Cow<'static, [Requirement]>>,
+    ) -> Self {
+        self.output_requirements = requirements.into();
+        self
+    }
 }
 
 /// Registry of tools with authorization metadata.
@@ -61,24 +137,13 @@ impl AuthToolRegistry {
         I: JsonSchema + AuthSchemaMetadata + serde::de::DeserializeOwned + 'static,
         O: JsonSchema + AuthSchemaMetadata + serde::Serialize + 'static,
     {
-        let name = name.into();
-        let full_input = rmcp::handler::server::tool::schema_for_type::<I>();
-        let full_output = rmcp::handler::server::tool::schema_for_output::<O>();
-        let tool = rmcp::model::Tool::new(name.clone(), description.into(), full_input)
-            .with_raw_output_schema(full_output);
-
-        self.register(AuthToolDef {
-            base_tool: tool,
-            authorization: None,
-            input_requirements: I::requirements(),
-            output_requirements: O::requirements(),
-        });
+        self.register(AuthToolDef::typed::<I, O>(name, description));
     }
 
     /// Set tool-level authorization for a named tool.
-    pub fn set_authorization(&mut self, tool_name: &str, capability: &'static str) {
+    pub fn set_authorization(&mut self, tool_name: &str, capability: impl Into<Cow<'static, str>>) {
         if let Some(def) = self.tools.get_mut(tool_name) {
-            def.authorization = Some(capability);
+            def.authorization = Some(capability.into());
         }
     }
 
@@ -93,7 +158,7 @@ impl AuthToolRegistry {
                 let def = self.tools.get(name)?;
 
                 // Tool-level gate
-                if let Some(required) = def.authorization {
+                if let Some(required) = &def.authorization {
                     if !auth.has(required) {
                         return None;
                     }
@@ -106,8 +171,8 @@ impl AuthToolRegistry {
                     let fields_to_remove: Vec<&str> = def
                         .input_requirements
                         .iter()
-                        .filter(|(_, cap)| !auth.has(cap))
-                        .map(|(field, _)| *field)
+                        .filter(|req| !auth.has(&req.capability))
+                        .map(|req| req.name.as_ref())
                         .collect();
 
                     if !fields_to_remove.is_empty() {
@@ -123,8 +188,8 @@ impl AuthToolRegistry {
                         let variants_to_remove: Vec<&str> = def
                             .output_requirements
                             .iter()
-                            .filter(|(_, cap)| !auth.has(cap))
-                            .map(|(variant, _)| *variant)
+                            .filter(|req| !auth.has(&req.capability))
+                            .map(|req| req.name.as_ref())
                             .collect();
 
                         if !variants_to_remove.is_empty() {
@@ -144,7 +209,7 @@ impl AuthToolRegistry {
     pub fn is_visible(&self, tool_name: &str, auth: &AuthContext) -> bool {
         self.tools
             .get(tool_name)
-            .is_some_and(|def| def.authorization.is_none_or(|cap| auth.has(cap)))
+            .is_some_and(|def| def.authorization.as_deref().is_none_or(|cap| auth.has(cap)))
     }
 
     /// Get a tool definition by name (unshaped).
@@ -217,8 +282,9 @@ mod tests {
     }
 
     impl AuthSchemaMetadata for Input {
-        fn requirements() -> &'static [(&'static str, &'static str)] {
-            &[("secret", "admin")]
+        fn requirements() -> &'static [Requirement] {
+            const R: &[Requirement] = &[Requirement::new("secret", "admin")];
+            R
         }
     }
 
@@ -231,8 +297,9 @@ mod tests {
     }
 
     impl AuthSchemaMetadata for Output {
-        fn requirements() -> &'static [(&'static str, &'static str)] {
-            &[("AdminOk", "admin")]
+        fn requirements() -> &'static [Requirement] {
+            const R: &[Requirement] = &[Requirement::new("AdminOk", "admin")];
+            R
         }
     }
 
@@ -260,6 +327,36 @@ mod tests {
         let props = schema.get("properties").unwrap().as_object().unwrap();
         assert!(props.contains_key("name"));
         assert!(!props.contains_key("secret"));
+    }
+
+    #[test]
+    fn dynamic_definition_with_owned_names() {
+        let serde_json::Value::Object(schema) = serde_json::json!({
+            "type": "object",
+            "properties": { "id": { "type": "string" }, "note": { "type": "string" } },
+            "required": ["id", "note"],
+        }) else {
+            unreachable!()
+        };
+        let tool = rmcp::model::Tool::new(format!("gen_{}", 1), "generated", Arc::new(schema));
+        let mut reg = AuthToolRegistry::new();
+        reg.register(
+            AuthToolDef::new(tool)
+                .with_authorization(String::from("manage"))
+                .with_input_requirements(vec![Requirement::owned(
+                    String::from("note"),
+                    "annotate",
+                )]),
+        );
+
+        assert!(reg.materialize(&AuthContext::empty()).is_empty());
+        let tools = reg.materialize(&AuthContext::new(["manage"]));
+        let schema = &tools[0].input_schema;
+        assert!(!schema["properties"]
+            .as_object()
+            .unwrap()
+            .contains_key("note"));
+        assert_eq!(schema["required"], serde_json::json!(["id"]));
     }
 
     #[test]
