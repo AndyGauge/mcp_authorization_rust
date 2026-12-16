@@ -1,0 +1,50 @@
+//! `#[derive(AuthSchema)]` inputs that must not compile: each would otherwise
+//! leave a field the author meant to gate visible to everyone.
+//!
+//! A malformed `#[requires]`:
+//!
+//! ```compile_fail
+//! #[derive(mcp_authorization::AuthSchema)]
+//! struct Input {
+//!     #[requires(admin)] // not a string literal
+//!     secret: Option<String>,
+//! }
+//! ```
+//!
+//! `#[requires]` on a tuple field:
+//!
+//! ```compile_fail
+//! #[derive(mcp_authorization::AuthSchema)]
+//! struct Input(#[requires("admin")] Option<String>);
+//! ```
+//!
+//! `#[requires]` on a flattened field:
+//!
+//! ```compile_fail
+//! #[derive(mcp_authorization::AuthSchema)]
+//! struct Input {
+//!     #[serde(flatten)]
+//!     #[requires("admin")]
+//!     extra: std::collections::HashMap<String, String>,
+//! }
+//! ```
+//!
+//! `#[requires]` on a field inside an enum variant:
+//!
+//! ```compile_fail
+//! #[derive(mcp_authorization::AuthSchema)]
+//! enum Output {
+//!     Ok { #[requires("admin")] detail: String },
+//! }
+//! ```
+//!
+//! An unknown `rename_all` rule:
+//!
+//! ```compile_fail
+//! #[derive(mcp_authorization::AuthSchema)]
+//! #[serde(rename_all = "Train-Case")]
+//! struct Input {
+//!     #[requires("admin")]
+//!     secret: Option<String>,
+//! }
+//! ```
