@@ -267,6 +267,23 @@ This crate is the Rust counterpart of [mcp_authorization](https://github.com/onb
 | `@requires(:flag)` on variant | `#[requires("flag")]` on variant | Variant removed from `oneOf` |
 | `can?(:flag)` — runtime, forgettable | `Proof<C>` — compile-time, unforgettable | `error[E0277]` if proof missing |
 
+## Tool groups
+
+A large catalog crowds the model's context with every schema. Groups present it as a few category tools instead:
+
+```rust
+AuthorizedServer::new(handler)
+    .register::<ListOrders, Orders>("list_orders", "List orders")
+    .register::<RefundOrder, Refund>("refund_order", "Refund an order")
+    .authorize("refund_order", Billing)
+    .group("list_orders", "orders")
+    .group("refund_order", "orders")
+    .group_summary("orders", "Create, inspect and refund orders.")
+    .deny_by_default()
+```
+
+`tools/list` then shows one `orders_tools` facade instead of the two tools: its description is the summary plus a one-line entry for each tool **this caller** may use, `tool_name` is an enum of exactly those, and their caller-shaped input schemas are under the `x-tool-input-schemas` vendor extension (`.group_schemas(GroupSchemas::Lazy)` leaves them out). A group with no tool visible to the caller has no facade — calling it is indistinguishable from calling an unknown tool. A call `{"tool_name": "list_orders", "arguments": {..}}` is resolved against the caller's own tools and then takes the direct-call path: visibility, argument enforcement and output projection all apply as if `list_orders` were called directly. Arguments sent as a JSON string are decoded. Ungrouped tools are listed as usual.
+
 ## Serving over HTTP
 
 With rmcp's streamable HTTP transport, put your authentication in a tower/axum layer that inserts an `AuthContext` into the request's extensions. `.deny_by_default()` finds it there (rmcp exposes the request to the server as `http::request::Parts`; this needs the `http` feature, on by default). Requests without one get the least-privileged view. Rejecting a request outright — a 401 for a bad token — belongs in that layer too.

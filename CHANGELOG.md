@@ -135,6 +135,10 @@ Upgrade to rmcp 3.
 - `AuthorizedServer::register_def(AuthToolDef)` registers a prebuilt — e.g.
   runtime-generated — tool definition (the Rust counterpart of the Ruby gem's
   `tool_producers`).
+- **Tool groups** (Ruby gem #30/#31): `.group(tool, group)`,
+  `.group_summary(..)` and `.group_schemas(..)` present grouped tools as one
+  `<group>_tools` facade per group, listing only the tools the caller may use;
+  a facade call is dispatched through the normal (enforced) call path.
 - `#[sensitive]` on a field or variant emits `"x-sensitive": true` on its
   schema (also inside nested types) so hosts can redact it, e.g. in audit
   logs, without hiding it (Ruby gem #40). It takes no arguments.

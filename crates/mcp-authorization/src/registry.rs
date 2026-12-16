@@ -6,6 +6,7 @@ use schemars::JsonSchema;
 
 use crate::cache::{fnv1a, MemoryToolListCache, ToolListCache, ToolListKey, FNV_OFFSET};
 use crate::capability::{AuthContext, IntoCapability};
+use crate::groups::{GroupSchemas, Groups};
 use crate::metadata::{AuthSchemaMetadata, NestedRequirements, Requirement};
 use crate::shape;
 
@@ -159,6 +160,7 @@ pub struct AuthToolRegistry {
     /// The capability vocabulary and fingerprint, computed on first use and
     /// reset by every mutation.
     index: OnceLock<Index>,
+    groups: Groups,
 }
 
 struct Index {
@@ -166,6 +168,8 @@ struct Index {
     /// whether the caller holds `vocabulary[i]`.
     vocabulary: Vec<String>,
     fingerprint: u64,
+    /// Of the presented (grouped) list: the definitions plus the groups.
+    presented_fingerprint: u64,
 }
 
 impl AuthToolRegistry {
@@ -175,6 +179,7 @@ impl AuthToolRegistry {
             order: Vec::new(),
             cache: Arc::new(MemoryToolListCache::default()),
             index: OnceLock::new(),
+            groups: Groups::default(),
         }
     }
 
@@ -228,6 +233,7 @@ impl AuthToolRegistry {
             Index {
                 vocabulary: vocabulary.into_iter().collect(),
                 fingerprint,
+                presented_fingerprint: self.groups.fingerprint(fnv1a(b"presented", fingerprint)),
             }
         })
     }
@@ -247,6 +253,75 @@ impl AuthToolRegistry {
             registry: index.fingerprint,
             decisions: decisions.into_boxed_slice(),
         }
+    }
+
+    /// Present `tool` inside `group`'s facade (see [`groups`](crate::groups)).
+    pub fn set_group(
+        &mut self,
+        tool: &str,
+        group: impl Into<String>,
+    ) -> Result<(), UnknownToolError> {
+        if !self.tools.contains_key(tool) {
+            return Err(UnknownToolError {
+                tool: tool.to_owned(),
+                registered: self.order.clone(),
+            });
+        }
+        self.index = OnceLock::new();
+        self.groups.assign(tool.to_owned(), group.into());
+        Ok(())
+    }
+
+    /// The summary at the top of `group`'s facade description.
+    pub fn set_group_summary(&mut self, group: impl Into<String>, summary: impl Into<String>) {
+        self.index = OnceLock::new();
+        self.groups.summarise(group.into(), summary.into());
+    }
+
+    /// How facades advertise their tools' input schemas.
+    pub fn set_group_schemas(&mut self, schemas: GroupSchemas) {
+        self.index = OnceLock::new();
+        self.groups.schemas = schemas;
+    }
+
+    /// Fails if a facade name (`<group>_tools`) is also a registered tool's
+    /// name: the facade would shadow it.
+    pub fn check_groups(&self) -> Result<(), String> {
+        for facade in self.groups.facade_names() {
+            if self.tools.contains_key(&facade) {
+                return Err(format!(
+                    "the facade for a tool group is named `{facade}`, which is also a registered tool"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The group whose facade is named `name`, if any.
+    pub fn facade_group(&self, name: &str) -> Option<&str> {
+        self.groups.facade_group(name)
+    }
+
+    pub(crate) fn groups(&self) -> &Groups {
+        &self.groups
+    }
+
+    /// What `tools/list` shows `auth`: the [`materialized`](Self::materialized)
+    /// tools, with grouped tools replaced by their groups' facades. Cached
+    /// like the flat list.
+    pub fn presented(&self, auth: &AuthContext) -> Arc<[rmcp::model::Tool]> {
+        let flat = self.materialized(auth);
+        if self.groups.is_empty() {
+            return flat;
+        }
+        let mut key = self.cache_key(auth);
+        key.registry = self.index().presented_fingerprint;
+        if let Some(tools) = self.cache.get(&key) {
+            return tools;
+        }
+        let tools: Arc<[rmcp::model::Tool]> = self.groups.present(&flat).into();
+        self.cache.insert(key, tools.clone());
+        tools
     }
 
     /// Register a tool with its authorization metadata.

@@ -47,6 +47,7 @@
 pub mod cache;
 pub mod capability;
 mod enforce;
+pub mod groups;
 pub mod metadata;
 mod nested;
 pub mod provider;
@@ -61,6 +62,7 @@ mod compile_fail;
 // Re-exports for convenience
 pub use cache::{MemoryToolListCache, NoToolListCache, ToolListCache, ToolListKey};
 pub use capability::{AuthContext, Capability, IntoCapability, Proof};
+pub use groups::GroupSchemas;
 pub use metadata::{AuthSchemaMetadata, NestedRequirements, Requirement};
 pub use provider::{AsyncAuthFn, AuthProvider, BoxAuthProvider, DenyByDefault};
 pub use registry::{AuthToolDef, AuthToolRegistry, UnknownToolError};

@@ -16,6 +16,7 @@ use serde_json::Value;
 use crate::cache::ToolListCache;
 use crate::capability::IntoCapability;
 use crate::enforce;
+use crate::groups::GroupSchemas;
 use crate::metadata::AuthSchemaMetadata;
 use crate::provider::{AuthProvider, DenyByDefault};
 use crate::registry::{AuthToolDef, AuthToolRegistry};
@@ -96,6 +97,8 @@ pub struct AuthorizedServer<S: ServerHandler, A = NoAuth> {
     /// `authorize` calls, applied (and checked) when the auth source is chosen,
     /// so they work in any order relative to `register`.
     pending_authorizations: Vec<(String, Cow<'static, str>)>,
+    /// `group` calls, applied (and checked) with the authorizations.
+    pending_groups: Vec<(String, String)>,
     enforcement: Enforcement,
     auth: A,
 }
@@ -125,6 +128,7 @@ impl<S: ServerHandler> AuthorizedServer<S, NoAuth> {
             inner,
             registry: Arc::new(AuthToolRegistry::new()),
             pending_authorizations: Vec::new(),
+            pending_groups: Vec::new(),
             enforcement: Enforcement::default(),
             auth: NoAuth,
         }
@@ -210,6 +214,29 @@ impl<S: ServerHandler> AuthorizedServer<S, NoAuth> {
         self
     }
 
+    /// Present `tool` inside `group`'s facade tool, `<group>_tools`, instead
+    /// of listing it directly (see [`groups`](crate::groups)). Like
+    /// [`authorize`](Self::authorize), order relative to `register` does not
+    /// matter and an unknown tool name panics when the auth source is chosen;
+    /// so does a facade name that is also a registered tool's.
+    pub fn group(mut self, tool_name: impl Into<String>, group: impl Into<String>) -> Self {
+        self.pending_groups.push((tool_name.into(), group.into()));
+        self
+    }
+
+    /// The summary at the top of `group`'s facade description.
+    pub fn group_summary(mut self, group: impl Into<String>, summary: impl Into<String>) -> Self {
+        self.registry_mut().set_group_summary(group, summary);
+        self
+    }
+
+    /// How facades advertise their tools' input schemas (default:
+    /// [`GroupSchemas::VendorExtension`]).
+    pub fn group_schemas(mut self, schemas: GroupSchemas) -> Self {
+        self.registry_mut().set_group_schemas(schemas);
+        self
+    }
+
     /// Choose an explicit auth source. **Required before serving any network
     /// transport.** Transitions the server into the servable
     /// [`Authorized`] state.
@@ -227,10 +254,19 @@ impl<S: ServerHandler> AuthorizedServer<S, NoAuth> {
                 panic!("{err}");
             }
         }
+        for (tool, group) in std::mem::take(&mut self.pending_groups) {
+            if let Err(err) = self.registry_mut().set_group(&tool, group) {
+                panic!("group({:?}): {err}", err.tool);
+            }
+        }
+        if let Err(err) = self.registry.check_groups() {
+            panic!("{err}");
+        }
         AuthorizedServer {
             inner: self.inner,
             registry: self.registry,
             pending_authorizations: Vec::new(),
+            pending_groups: Vec::new(),
             enforcement: self.enforcement,
             auth: Authorized(Arc::new(provider)),
         }
@@ -262,6 +298,7 @@ impl<S: ServerHandler + Clone, P: AuthProvider> Clone for AuthorizedServer<S, Au
             inner: self.inner.clone(),
             registry: self.registry.clone(),
             pending_authorizations: Vec::new(),
+            pending_groups: Vec::new(),
             enforcement: self.enforcement,
             auth: Authorized(self.auth.0.clone()),
         }
@@ -341,7 +378,7 @@ impl<S: ServerHandler, P: AuthProvider + 'static> ServerHandler
     ) -> Result<ListToolsResult, McpError> {
         // Resolve via the provider — never errors. No context → deny-by-default.
         let auth = self.auth.0.auth_for(&context).await;
-        let tools = self.registry.materialize(&auth);
+        let tools = self.registry.presented(&auth).to_vec();
         // The list is shaped per caller, so it must never be served to
         // anyone else from a shared cache (SEP-2549).
         Ok(ListToolsResult::with_all_items(tools).with_cache_scope(CacheScope::Private))
@@ -358,6 +395,32 @@ impl<S: ServerHandler, P: AuthProvider + 'static> ServerHandler
         // The caller's own (cached) tool list: a tool is callable iff listed,
         // and its schemas there are already shaped for this caller.
         let tools = self.registry.materialized(&auth);
+
+        // A facade call names the inner tool; resolve it against the caller's
+        // own tools, then continue exactly as a direct call to it.
+        // A facade with no tool visible to this caller does not exist for it.
+        let facade = self.registry.facade_group(&request.name).filter(|group| {
+            let groups = self.registry.groups();
+            tools
+                .iter()
+                .any(|t| groups.group_of(&t.name) == Some(group))
+        });
+        if let Some(group) = facade {
+            match self
+                .registry
+                .groups()
+                .dispatch(group, request.arguments.take(), &tools)
+            {
+                Ok((name, arguments)) => {
+                    request.name = name.into();
+                    request.arguments = arguments;
+                }
+                Err(message) => {
+                    return Ok(CallToolResult::error(vec![ContentBlock::text(message)]).into())
+                }
+            }
+        }
+
         let Some(tool) = tools.iter().find(|tool| tool.name == request.name) else {
             return Err(McpError::new(
                 ErrorCode::METHOD_NOT_FOUND,
