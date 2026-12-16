@@ -55,6 +55,8 @@ pub struct NestedRequirements {
     pub schema_id: Cow<'static, str>,
     /// The gated fields or variants of that type.
     pub requirements: Cow<'static, [Requirement]>,
+    /// The `#[sensitive]` fields or variants of that type.
+    pub sensitive: &'static [&'static str],
 }
 
 impl NestedRequirements {
@@ -67,6 +69,7 @@ impl NestedRequirements {
             schema_id: definition.clone(),
             definition,
             requirements: requirements.into(),
+            sensitive: &[],
         }
     }
 }
@@ -110,5 +113,12 @@ pub trait AuthSchemaMetadata {
     /// default, which appends nothing.
     fn nested_requirements(out: &mut Vec<NestedRequirements>) {
         let _ = out;
+    }
+
+    /// The `#[sensitive]` fields (for structs) or variants (for enums) of this
+    /// type, by schema name. Their schemas are marked `"x-sensitive": true` so
+    /// hosts can redact them (e.g. in audit logs); they are not hidden.
+    fn sensitive() -> &'static [&'static str] {
+        &[]
     }
 }

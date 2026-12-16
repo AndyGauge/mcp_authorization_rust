@@ -60,3 +60,23 @@
 //!     Detailed { id: String },
 //! }
 //! ```
+//!
+//! `#[sensitive]` with an argument (it never gates):
+//!
+//! ```compile_fail
+//! #[derive(mcp_authorization::AuthSchema)]
+//! struct Input {
+//!     #[sensitive(admin)]
+//!     ssn: String,
+//! }
+//! ```
+//!
+//! `#[sensitive]` on a unit variant, which carries no data:
+//!
+//! ```compile_fail
+//! #[derive(mcp_authorization::AuthSchema)]
+//! enum Output {
+//!     #[sensitive]
+//!     Nothing,
+//! }
+//! ```

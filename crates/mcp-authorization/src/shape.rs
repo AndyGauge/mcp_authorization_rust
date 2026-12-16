@@ -58,6 +58,53 @@ pub(crate) fn shape(
     Arc::new(shaped)
 }
 
+/// Mark the properties or variants named in `root` (at the root) and in each
+/// nested type's `sensitive` (in its `$defs` entry) `"x-sensitive": true`.
+pub(crate) fn mark_sensitive(
+    schema: &mut JsonObject,
+    root: &[&str],
+    nested: &[NestedRequirements],
+) {
+    mark(schema, root);
+    if let Some(Value::Object(defs)) = schema.get_mut("$defs") {
+        for n in nested {
+            if let Some(Value::Object(def)) = defs.get_mut(n.definition.as_ref()) {
+                mark(def, n.sensitive);
+            }
+        }
+    }
+}
+
+fn mark(schema: &mut JsonObject, names: &[&str]) {
+    if names.is_empty() {
+        return;
+    }
+    let flag = |target: &mut Value| match target {
+        Value::Object(obj) => {
+            obj.insert("x-sensitive".into(), Value::Bool(true));
+        }
+        // `true` (any value, e.g. `serde_json::Value`) — keep it permissive.
+        Value::Bool(true) => *target = serde_json::json!({ "x-sensitive": true }),
+        _ => {}
+    };
+    if let Some(Value::Object(props)) = schema.get_mut("properties") {
+        for name in names {
+            if let Some(prop) = props.get_mut(*name) {
+                flag(prop);
+            }
+        }
+    }
+    for key in ["oneOf", "anyOf"] {
+        if let Some(Value::Array(items)) = schema.get_mut(key) {
+            for item in items {
+                if matches!(item, Value::Object(obj) if is_variant(obj, names)) {
+                    flag(item);
+                }
+            }
+        }
+    }
+}
+
 fn remove_gated(schema: &mut JsonObject, names: &[&str]) {
     remove_variants(schema, names);
     remove_properties(schema, names);

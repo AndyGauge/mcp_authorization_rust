@@ -26,8 +26,8 @@ pub fn collect<T: AuthSchemaMetadata + JsonSchema + ?Sized>(out: &mut Vec<Nested
         // themselves: look inside. A gated type that is inlined cannot be
         // shaped, so refuse rather than leak.
         assert!(
-            T::requirements().is_empty(),
-            "`{}` has #[requires] gates but its schema is inlined \
+            T::requirements().is_empty() && T::sensitive().is_empty(),
+            "`{}` has #[requires] or #[sensitive] markers but its schema is inlined \
              (#[schemars(inline)]), so they cannot be applied; remove the inline attribute",
             T::schema_name(),
         );
@@ -51,6 +51,7 @@ pub fn collect<T: AuthSchemaMetadata + JsonSchema + ?Sized>(out: &mut Vec<Nested
         definition: name,
         schema_id: id,
         requirements: Cow::Borrowed(T::requirements()),
+        sensitive: T::sensitive(),
     });
     T::nested_requirements(out);
 }

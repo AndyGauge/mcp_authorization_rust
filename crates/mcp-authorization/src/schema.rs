@@ -13,8 +13,39 @@ pub(crate) fn nested<T: JsonSchema + AuthSchemaMetadata>() -> Vec<NestedRequirem
     let mut nested = Vec::new();
     T::nested_requirements(&mut nested);
     let root = T::schema_id();
-    nested.retain(|n| n.schema_id != root && !n.requirements.is_empty());
     nested
+        .retain(|n| n.schema_id != root && !(n.requirements.is_empty() && n.sensitive.is_empty()));
+    nested
+}
+
+/// `schema` with `T`'s (and its nested types') `#[sensitive]` markers applied.
+fn marked<T: JsonSchema + AuthSchemaMetadata>(
+    schema: Arc<serde_json::Map<String, Value>>,
+    nested: &[NestedRequirements],
+) -> Arc<serde_json::Map<String, Value>> {
+    if T::sensitive().is_empty() && nested.iter().all(|n| n.sensitive.is_empty()) {
+        return schema;
+    }
+    let mut schema = (*schema).clone();
+    shape::mark_sensitive(&mut schema, T::sensitive(), nested);
+    Arc::new(schema)
+}
+
+/// The full input schema of `T`, with sensitivity markers.
+pub(crate) fn full_input<T: JsonSchema + AuthSchemaMetadata + 'static>(
+    nested: &[NestedRequirements],
+) -> Arc<serde_json::Map<String, Value>> {
+    marked::<T>(rmcp::handler::server::tool::schema_for_type::<T>(), nested)
+}
+
+/// The full output schema of `T`, with sensitivity markers.
+pub(crate) fn full_output<T: JsonSchema + AuthSchemaMetadata + 'static>(
+    nested: &[NestedRequirements],
+) -> Arc<serde_json::Map<String, Value>> {
+    marked::<T>(
+        rmcp::handler::server::tool::schema_for_output::<T>(),
+        nested,
+    )
 }
 
 /// Shapes JSON Schema at runtime by removing fields or variants that the
@@ -35,8 +66,8 @@ impl SchemaShaper {
     pub fn shape_input<T: JsonSchema + AuthSchemaMetadata + 'static>(
         auth: &AuthContext,
     ) -> Arc<serde_json::Map<String, Value>> {
-        let full_schema = rmcp::handler::server::tool::schema_for_type::<T>();
-        shape::shape(&full_schema, T::requirements(), &nested::<T>(), auth)
+        let nested = nested::<T>();
+        shape::shape(&full_input::<T>(&nested), T::requirements(), &nested, auth)
     }
 
     /// Generate a shaped output schema for type `T`.
@@ -48,8 +79,8 @@ impl SchemaShaper {
     pub fn shape_output<T: JsonSchema + AuthSchemaMetadata + 'static>(
         auth: &AuthContext,
     ) -> Arc<serde_json::Map<String, Value>> {
-        let full_schema = rmcp::handler::server::tool::schema_for_output::<T>();
-        shape::shape(&full_schema, T::requirements(), &nested::<T>(), auth)
+        let nested = nested::<T>();
+        shape::shape(&full_output::<T>(&nested), T::requirements(), &nested, auth)
     }
 }
 

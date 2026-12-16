@@ -111,6 +111,10 @@ Upgrade to rmcp 3.
 - `AuthorizedServer::register_def(AuthToolDef)` registers a prebuilt — e.g.
   runtime-generated — tool definition (the Rust counterpart of the Ruby gem's
   `tool_producers`).
+- `#[sensitive]` on a field or variant emits `"x-sensitive": true` on its
+  schema (also inside nested types) so hosts can redact it, e.g. in audit
+  logs, without hiding it (Ruby gem #40). It takes no arguments.
+  `AuthSchemaMetadata::sensitive()` (default: none).
 - `NestedRequirements`, `AuthSchemaMetadata::nested_requirements` (default:
   none), and `AuthToolDef::with_input_nested` / `with_output_nested`.
 - `AsyncAuthFn` and `BoxAuthProvider`.
