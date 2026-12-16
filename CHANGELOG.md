@@ -1,5 +1,15 @@
 # Changelog
 
+## mcp-authorization-oauth 0.1.0
+
+New crate: the OAuth 2.1 resource-server half of MCP authorization. A tower
+layer validating bearer JWTs (signature via JWKS, issuer, audience per RFC
+8707, `exp`/`nbf`, asymmetric algorithms only), mapping scopes to an
+`AuthContext`, and answering `401`/`403` with RFC 6750 / RFC 9728
+`WWW-Authenticate` challenges; a service for the protected resource metadata
+document; and `RemoteJwks` (feature `reqwest`, default) with discovery,
+caching and rate-limited refetch on key rotation.
+
 ## 0.3.0
 
 Upgrade to rmcp 3.

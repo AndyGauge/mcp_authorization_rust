@@ -290,6 +290,10 @@ let app = axum::Router::new()
     }));
 ```
 
+### OAuth 2.1
+
+[`mcp-authorization-oauth`](crates/mcp-authorization-oauth) is that layer for OAuth: it validates bearer tokens against your authorization server's JWKS (issuer, audience, expiry, key rotation), maps scopes to capabilities, answers `401` with the `WWW-Authenticate` challenge MCP clients use to find the authorization server, and serves the protected resource metadata. It is a separate crate so its HTTP/crypto dependencies stay out of the core.
+
 ## Integrating with Existing RBAC
 
 The `AuthContext` interface is deliberately minimal. For systems with complex RBAC (role matrices, action keys, feature flags), construct it from whatever your auth layer provides:
