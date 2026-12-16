@@ -132,6 +132,7 @@ impl<T: Clone> Directional<T> {
 #[derive(Default)]
 pub struct Container {
     pub rename_all: Directional<RenameRule>,
+    pub untagged: bool,
 }
 
 /// Field- or variant-level attributes.
@@ -188,6 +189,9 @@ impl Container {
             attr.parse_nested_meta(|meta| {
                 if meta.path.is_ident("rename_all") {
                     directional(&meta, &mut this, RenameRule::parse)
+                } else if meta.path.is_ident("untagged") {
+                    out.untagged = true;
+                    Ok(())
                 } else {
                     skip(&meta)
                 }

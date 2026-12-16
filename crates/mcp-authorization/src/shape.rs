@@ -20,35 +20,23 @@ fn denied<'r>(requirements: &'r [Requirement], auth: &AuthContext) -> Vec<&'r st
         .collect()
 }
 
-/// `schema` with the properties `auth` may not see removed. Returns the same
-/// `Arc` when nothing is removed.
-pub(crate) fn shape_input(
+/// `schema` with the properties and variants `auth` may not see removed.
+/// Returns the same `Arc` when nothing is removed.
+///
+/// Both kinds of removal apply in both directions: an output may be a struct
+/// with gated fields, and an input may be an enum with gated variants.
+pub(crate) fn shape(
     schema: &Arc<JsonObject>,
     requirements: &[Requirement],
     auth: &AuthContext,
 ) -> Arc<JsonObject> {
-    let fields = denied(requirements, auth);
-    if fields.is_empty() {
+    let names = denied(requirements, auth);
+    if names.is_empty() {
         return schema.clone();
     }
     let mut shaped = (**schema).clone();
-    remove_properties(&mut shaped, &fields);
-    Arc::new(shaped)
-}
-
-/// `schema` with the variants `auth` may not see removed. Returns the same
-/// `Arc` when nothing is removed.
-pub(crate) fn shape_output(
-    schema: &Arc<JsonObject>,
-    requirements: &[Requirement],
-    auth: &AuthContext,
-) -> Arc<JsonObject> {
-    let variants = denied(requirements, auth);
-    if variants.is_empty() {
-        return schema.clone();
-    }
-    let mut shaped = (**schema).clone();
-    remove_variants(&mut shaped, &variants);
+    remove_variants(&mut shaped, &names);
+    remove_properties(&mut shaped, &names);
     Arc::new(shaped)
 }
 
@@ -79,21 +67,31 @@ fn remove_properties(schema: &mut JsonObject, fields: &[&str]) {
     }
 }
 
-/// Remove variants from oneOf/anyOf in a JSON Schema.
+/// Remove enum variants named in `variants`.
 ///
-/// Matches variants by checking:
-/// 1. `title` field
-/// 2. `$ref` ending (e.g. `#/$defs/ReroutedSuccess`)
-/// 3. Internally tagged enum discriminator value
+/// schemars represents a variant differently per serde enum representation,
+/// so a variant is recognised structurally:
+///
+/// - **unit variants**: values of a string `enum` (at the root for an all-unit
+///   enum, or one `oneOf` item grouping the unit variants), or a `const`;
+/// - **externally tagged** (serde's default):
+///   `{"additionalProperties": false, "properties": {"Name": ..}, "required": ["Name"]}`;
+/// - **internally / adjacently tagged**: a required property whose schema is
+///   `{"const": "Name"}` (the tag);
+/// - a `title` equal to the name, or a bare `{"$ref": "#/$defs/Name"}`, for
+///   hand-written schemas.
+///
+/// Untagged enums carry no variant names; the derive rejects `#[requires]` on
+/// them.
 fn remove_variants(schema: &mut JsonObject, variants: &[&str]) {
-    for key in &["oneOf", "anyOf"] {
-        if let Some(Value::Array(items)) = schema.get_mut(*key) {
-            items.retain(|item| {
-                let name = variant_name(item);
-                match name {
-                    Some(n) => !variants.contains(&n.as_str()),
-                    None => true, // keep unrecognized variants
+    retain_unit_values(schema, variants);
+    for key in ["oneOf", "anyOf"] {
+        if let Some(Value::Array(items)) = schema.get_mut(key) {
+            items.retain_mut(|item| match item {
+                Value::Object(obj) => {
+                    !is_variant(obj, variants) && retain_unit_values(obj, variants)
                 }
+                _ => true,
             });
         }
     }
@@ -123,28 +121,55 @@ fn remove_variants(schema: &mut JsonObject, variants: &[&str]) {
     }
 }
 
-/// Extract a variant's name from its JSON Schema representation.
-fn variant_name(item: &Value) -> Option<String> {
-    let obj = item.as_object()?;
+/// Drop gated names from a string `enum` (or a gated `const`). Returns whether
+/// any value is left.
+fn retain_unit_values(obj: &mut JsonObject, variants: &[&str]) -> bool {
+    if let Some(Value::Array(values)) = obj.get_mut("enum") {
+        values.retain(|v| v.as_str().is_none_or(|name| !variants.contains(&name)));
+        return !values.is_empty();
+    }
+    !matches!(obj.get("const"), Some(Value::String(c)) if variants.contains(&c.as_str()))
+}
 
-    // Check "title" field first
+/// Whether a `oneOf`/`anyOf` item is the schema of one of `variants`.
+fn is_variant(obj: &JsonObject, variants: &[&str]) -> bool {
+    let named = |name: &str| variants.contains(&name);
+
     if let Some(Value::String(title)) = obj.get("title") {
-        return Some(title.clone());
+        if named(title) {
+            return true;
+        }
     }
 
-    // Check $ref (e.g. "#/$defs/ReroutedSuccess")
-    if let Some(Value::String(ref_str)) = obj.get("$ref") {
-        return ref_str.rsplit('/').next().map(String::from);
+    // A bare reference to a definition named after the variant. (A `$ref`
+    // alongside other keys is e.g. an internally tagged newtype's inner type,
+    // whose name says nothing about the variant.)
+    if let (1, Some(Value::String(reference))) = (obj.len(), obj.get("$ref")) {
+        if reference.rsplit('/').next().is_some_and(named) {
+            return true;
+        }
     }
 
-    // Check internally tagged enum: {"properties": {"type": {"const": "VariantName"}}}
-    if let Some(Value::Object(props)) = obj.get("properties") {
-        if let Some(Value::Object(type_prop)) = props.get("type") {
-            if let Some(Value::String(const_val)) = type_prop.get("const") {
-                return Some(const_val.clone());
+    let Some(Value::Object(props)) = obj.get("properties") else {
+        return false;
+    };
+    let required: Vec<&str> = match obj.get("required") {
+        Some(Value::Array(required)) => required.iter().filter_map(Value::as_str).collect(),
+        _ => Vec::new(),
+    };
+
+    // Externally tagged: an object with exactly one, required, key.
+    if obj.get("additionalProperties") == Some(&Value::Bool(false)) && props.len() == 1 {
+        if let Some(key) = props.keys().next() {
+            if required == [key.as_str()] && named(key) {
+                return true;
             }
         }
     }
 
-    None
+    // Internally / adjacently tagged: the tag is a required `const` property.
+    props.iter().any(|(key, schema)| {
+        required.contains(&key.as_str())
+            && matches!(schema.get("const"), Some(Value::String(c)) if named(c))
+    })
 }

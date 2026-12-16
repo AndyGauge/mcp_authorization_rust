@@ -200,11 +200,9 @@ impl AuthToolRegistry {
                 }
 
                 let mut tool = def.base_tool.clone();
-                tool.input_schema =
-                    shape::shape_input(&tool.input_schema, &def.input_requirements, auth);
+                tool.input_schema = shape::shape(&tool.input_schema, &def.input_requirements, auth);
                 if let Some(output) = &tool.output_schema {
-                    tool.output_schema =
-                        Some(shape::shape_output(output, &def.output_requirements, auth));
+                    tool.output_schema = Some(shape::shape(output, &def.output_requirements, auth));
                 }
 
                 Some(tool)

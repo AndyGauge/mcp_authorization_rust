@@ -18,25 +18,28 @@ pub struct SchemaShaper;
 impl SchemaShaper {
     /// Generate a shaped input schema for type `T`.
     ///
-    /// Starts from the full schemars-generated schema, then removes
-    /// properties whose `AuthSchemaMetadata` requirements are not
-    /// satisfied by the given `AuthContext`.
+    /// Starts from the full schemars-generated schema (the deserialize
+    /// contract), then removes the properties — or, for an enum, the variants —
+    /// whose `AuthSchemaMetadata` requirements the given `AuthContext` does
+    /// not satisfy.
     pub fn shape_input<T: JsonSchema + AuthSchemaMetadata + 'static>(
         auth: &AuthContext,
     ) -> Arc<serde_json::Map<String, Value>> {
         let full_schema = rmcp::handler::server::tool::schema_for_type::<T>();
-        shape::shape_input(&full_schema, T::requirements(), auth)
+        shape::shape(&full_schema, T::requirements(), auth)
     }
 
     /// Generate a shaped output schema for type `T`.
     ///
-    /// Removes `oneOf`/`anyOf` variants whose `AuthSchemaMetadata`
-    /// requirements are not satisfied.
+    /// Like [`shape_input`](Self::shape_input), over the serialize contract:
+    /// removes the variants — or, for a struct, the properties — whose
+    /// `AuthSchemaMetadata` requirements are not satisfied. Every serde enum
+    /// representation except `untagged` is supported.
     pub fn shape_output<T: JsonSchema + AuthSchemaMetadata + 'static>(
         auth: &AuthContext,
     ) -> Arc<serde_json::Map<String, Value>> {
         let full_schema = rmcp::handler::server::tool::schema_for_output::<T>();
-        shape::shape_output(&full_schema, T::requirements(), auth)
+        shape::shape(&full_schema, T::requirements(), auth)
     }
 }
 
