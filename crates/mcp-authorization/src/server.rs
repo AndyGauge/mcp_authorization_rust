@@ -1,9 +1,12 @@
+use std::borrow::Cow;
 use std::future::Future;
 
 use rmcp::{
     handler::server::ServerHandler,
     model::*,
-    service::{MaybeSendFuture, NotificationContext, RequestContext, RoleServer},
+    service::{
+        MaybeSendFuture, NotificationContext, RequestContext, RoleServer, SubscriptionContext,
+    },
     ErrorData as McpError,
 };
 use schemars::JsonSchema;
@@ -43,12 +46,12 @@ pub struct Authorized<P: AuthProvider>(pub(crate) P);
 /// ```compile_fail
 /// use mcp_authorization::AuthorizedServer;
 /// use rmcp::handler::server::ServerHandler;
-/// use rmcp::model::{ServerInfo, ServerCapabilities, Implementation};
+/// use rmcp::model::{ServerConfig, ServerCapabilities, Implementation};
 ///
 /// struct Inner;
 /// impl ServerHandler for Inner {
-///     fn get_info(&self) -> ServerInfo {
-///         ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
+///     fn get_info(&self) -> ServerConfig {
+///         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
 ///             .with_server_info(Implementation::new("inner", "0.0.0"))
 ///     }
 /// }
@@ -63,12 +66,12 @@ pub struct Authorized<P: AuthProvider>(pub(crate) P);
 /// ```
 /// use mcp_authorization::AuthorizedServer;
 /// use rmcp::handler::server::ServerHandler;
-/// use rmcp::model::{ServerInfo, ServerCapabilities, Implementation};
+/// use rmcp::model::{ServerConfig, ServerCapabilities, Implementation};
 ///
 /// struct Inner;
 /// impl ServerHandler for Inner {
-///     fn get_info(&self) -> ServerInfo {
-///         ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
+///     fn get_info(&self) -> ServerConfig {
+///         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
 ///             .with_server_info(Implementation::new("inner", "0.0.0"))
 ///     }
 /// }
@@ -100,11 +103,7 @@ impl<S: ServerHandler> AuthorizedServer<S, NoAuth> {
 impl<S: ServerHandler, A> AuthorizedServer<S, A> {
     /// Register a tool with typed input/output for schema generation and
     /// authorization metadata.
-    pub fn register<I, O>(
-        mut self,
-        name: impl Into<String>,
-        description: impl Into<String>,
-    ) -> Self
+    pub fn register<I, O>(mut self, name: impl Into<String>, description: impl Into<String>) -> Self
     where
         I: JsonSchema + AuthSchemaMetadata + serde::de::DeserializeOwned + 'static,
         O: JsonSchema + AuthSchemaMetadata + serde::Serialize + 'static,
@@ -169,48 +168,55 @@ impl<S: ServerHandler, A> AuthorizedServer<S, A> {
 pub trait ReadyToServe {}
 impl<P: AuthProvider> ReadyToServe for Authorized<P> {}
 
-impl<S: ServerHandler, P: AuthProvider + 'static> ServerHandler for AuthorizedServer<S, Authorized<P>> {
-    fn get_info(&self) -> ServerInfo {
+impl<S: ServerHandler, P: AuthProvider + 'static> ServerHandler
+    for AuthorizedServer<S, Authorized<P>>
+{
+    fn get_info(&self) -> ServerConfig {
         self.inner.get_info()
     }
 
-    fn list_tools(
+    async fn list_tools(
         &self,
         _request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
-    ) -> impl Future<Output = Result<ListToolsResult, McpError>> + MaybeSendFuture + '_ {
-        async move {
-            // Resolve via the provider — never errors. No context → deny-by-default.
-            let auth = self.auth.0.auth_for(&context);
-            let tools = self.registry.materialize(&auth);
-            Ok(ListToolsResult {
-                tools,
-                ..Default::default()
-            })
-        }
+    ) -> Result<ListToolsResult, McpError> {
+        // Resolve via the provider — never errors. No context → deny-by-default.
+        let auth = self.auth.0.auth_for(&context);
+        let tools = self.registry.materialize(&auth);
+        // The list is shaped per caller, so it must never be served to
+        // anyone else from a shared cache (SEP-2549).
+        Ok(ListToolsResult::with_all_items(tools).with_cache_scope(CacheScope::Private))
     }
 
-    fn call_tool(
+    async fn call_tool(
         &self,
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
-    ) -> impl Future<Output = Result<CallToolResult, McpError>> + MaybeSendFuture + '_ {
-        async move {
-            // Always enforce tool-level visibility against the resolved context
-            // (previously skipped when no context was present — a silent gap).
-            let auth = self.auth.0.auth_for(&context);
-            if !self.registry.is_visible(&request.name, &auth) {
-                return Err(McpError::new(
-                    ErrorCode::METHOD_NOT_FOUND,
-                    format!("tool not found: {}", request.name),
-                    None,
-                ));
-            }
-            self.inner.call_tool(request, context).await
+    ) -> Result<CallToolResponse, McpError> {
+        // Always enforce tool-level visibility against the resolved context
+        // (previously skipped when no context was present — a silent gap).
+        let auth = self.auth.0.auth_for(&context);
+        if !self.registry.is_visible(&request.name, &auth) {
+            return Err(McpError::new(
+                ErrorCode::METHOD_NOT_FOUND,
+                format!("tool not found: {}", request.name),
+                None,
+            ));
         }
+        self.inner.call_tool(request, context).await
     }
 
     // --- Delegate everything else to inner ---
+    //
+    // Every trait method must be forwarded: one left out silently falls back to
+    // rmcp's default instead of the inner handler's implementation.
+
+    fn ping(
+        &self,
+        context: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<(), McpError>> + MaybeSendFuture + '_ {
+        self.inner.ping(context)
+    }
 
     fn initialize(
         &self,
@@ -220,11 +226,22 @@ impl<S: ServerHandler, P: AuthProvider + 'static> ServerHandler for AuthorizedSe
         self.inner.initialize(request, context)
     }
 
-    fn ping(
+    fn negotiate_initialize(
+        &self,
+        request: &InitializeRequestParams,
+    ) -> Result<InitializeResult, McpError> {
+        self.inner.negotiate_initialize(request)
+    }
+
+    fn supported_protocol_versions(&self) -> Cow<'static, [ProtocolVersion]> {
+        self.inner.supported_protocol_versions()
+    }
+
+    fn discover(
         &self,
         context: RequestContext<RoleServer>,
-    ) -> impl Future<Output = Result<(), McpError>> + MaybeSendFuture + '_ {
-        self.inner.ping(context)
+    ) -> impl Future<Output = Result<DiscoverResult, McpError>> + MaybeSendFuture + '_ {
+        self.inner.discover(context)
     }
 
     fn complete(
@@ -235,6 +252,8 @@ impl<S: ServerHandler, P: AuthProvider + 'static> ServerHandler for AuthorizedSe
         self.inner.complete(request, context)
     }
 
+    // Logging is deprecated by SEP-2577 but still served to legacy peers.
+    #[allow(deprecated)]
     fn set_level(
         &self,
         request: SetLevelRequestParams,
@@ -247,7 +266,7 @@ impl<S: ServerHandler, P: AuthProvider + 'static> ServerHandler for AuthorizedSe
         &self,
         request: GetPromptRequestParams,
         context: RequestContext<RoleServer>,
-    ) -> impl Future<Output = Result<GetPromptResult, McpError>> + MaybeSendFuture + '_ {
+    ) -> impl Future<Output = Result<GetPromptResponse, McpError>> + MaybeSendFuture + '_ {
         self.inner.get_prompt(request, context)
     }
 
@@ -280,10 +299,27 @@ impl<S: ServerHandler, P: AuthProvider + 'static> ServerHandler for AuthorizedSe
         &self,
         request: ReadResourceRequestParams,
         context: RequestContext<RoleServer>,
-    ) -> impl Future<Output = Result<ReadResourceResult, McpError>> + MaybeSendFuture + '_ {
+    ) -> impl Future<Output = Result<ReadResourceResponse, McpError>> + MaybeSendFuture + '_ {
         self.inner.read_resource(request, context)
     }
 
+    fn accepted_subscription_filter(
+        &self,
+        requested: &SubscriptionFilter,
+    ) -> Option<SubscriptionFilter> {
+        self.inner.accepted_subscription_filter(requested)
+    }
+
+    fn listen(
+        &self,
+        context: SubscriptionContext,
+    ) -> impl Future<Output = Result<(), McpError>> + MaybeSendFuture + '_ {
+        self.inner.listen(context)
+    }
+
+    // Legacy-only (pre-2026-07-28) subscription methods, still forwarded so an
+    // inner handler that implements them keeps serving older clients.
+    #[allow(deprecated)]
     fn subscribe(
         &self,
         request: SubscribeRequestParams,
@@ -292,6 +328,7 @@ impl<S: ServerHandler, P: AuthProvider + 'static> ServerHandler for AuthorizedSe
         self.inner.subscribe(request, context)
     }
 
+    #[allow(deprecated)]
     fn unsubscribe(
         &self,
         request: UnsubscribeRequestParams,
@@ -350,43 +387,52 @@ impl<S: ServerHandler, P: AuthProvider + 'static> ServerHandler for AuthorizedSe
         self.inner.on_custom_notification(notification, context)
     }
 
-    fn enqueue_task(
+    fn get_task(
         &self,
-        request: CallToolRequestParams,
-        context: RequestContext<RoleServer>,
-    ) -> impl Future<Output = Result<CreateTaskResult, McpError>> + MaybeSendFuture + '_ {
-        self.inner.enqueue_task(request, context)
-    }
-
-    fn list_tasks(
-        &self,
-        request: Option<PaginatedRequestParams>,
-        context: RequestContext<RoleServer>,
-    ) -> impl Future<Output = Result<ListTasksResult, McpError>> + MaybeSendFuture + '_ {
-        self.inner.list_tasks(request, context)
-    }
-
-    fn get_task_info(
-        &self,
-        request: GetTaskInfoParams,
+        request: GetTaskParams,
         context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<GetTaskResult, McpError>> + MaybeSendFuture + '_ {
-        self.inner.get_task_info(request, context)
+        self.inner.get_task(request, context)
     }
 
-    fn get_task_result(
+    fn update_task(
         &self,
-        request: GetTaskResultParams,
+        request: UpdateTaskParams,
         context: RequestContext<RoleServer>,
-    ) -> impl Future<Output = Result<GetTaskPayloadResult, McpError>> + MaybeSendFuture + '_ {
-        self.inner.get_task_result(request, context)
+    ) -> impl Future<Output = Result<(), McpError>> + MaybeSendFuture + '_ {
+        self.inner.update_task(request, context)
     }
 
     fn cancel_task(
         &self,
         request: CancelTaskParams,
         context: RequestContext<RoleServer>,
-    ) -> impl Future<Output = Result<CancelTaskResult, McpError>> + MaybeSendFuture + '_ {
+    ) -> impl Future<Output = Result<(), McpError>> + MaybeSendFuture + '_ {
         self.inner.cancel_task(request, context)
+    }
+
+    fn list_skills(
+        &self,
+        request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<ListSkillsResult, McpError>> + MaybeSendFuture + '_ {
+        self.inner.list_skills(request, context)
+    }
+
+    fn get_skill(
+        &self,
+        request: GetSkillRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<GetSkillResult, McpError>> + MaybeSendFuture + '_ {
+        self.inner.get_skill(request, context)
+    }
+
+    fn read_resource_directory(
+        &self,
+        request: ReadResourceDirectoryRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<ReadResourceDirectoryResult, McpError>> + MaybeSendFuture + '_
+    {
+        self.inner.read_resource_directory(request, context)
     }
 }

@@ -24,8 +24,8 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-mcp-authorization = { git = "https://github.com/AndyGauge/mcp_authorization_rust" }
-rmcp = { version = "1.4", features = ["server", "transport-io"] }
+mcp-authorization = "0.3"
+rmcp = { version = "3.15", features = ["server", "transport-io"] }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["full"] }
@@ -263,8 +263,8 @@ Then insert into rmcp's extensions before the request reaches your handler (via 
 
 ## Requirements
 
-- Rust 1.75+ (edition 2021)
-- rmcp 1.4+
+- Rust 1.88+ (edition 2021)
+- rmcp 3.15+
 
 ## License
 

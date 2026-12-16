@@ -48,12 +48,12 @@ impl SchemaShaper {
     /// requirements are not satisfied.
     pub fn shape_output<T: JsonSchema + AuthSchemaMetadata + 'static>(
         auth: &AuthContext,
-    ) -> Option<Arc<serde_json::Map<String, Value>>> {
-        let full_schema = rmcp::handler::server::tool::schema_for_output::<T>().ok()?;
+    ) -> Arc<serde_json::Map<String, Value>> {
+        let full_schema = rmcp::handler::server::tool::schema_for_output::<T>();
         let requirements = T::requirements();
 
         if requirements.is_empty() || requirements.iter().all(|(_, cap)| auth.has(cap)) {
-            return Some(full_schema);
+            return full_schema;
         }
 
         let variants_to_remove: Vec<&str> = requirements
@@ -64,7 +64,7 @@ impl SchemaShaper {
 
         let mut schema = (*full_schema).clone();
         remove_variants(&mut schema, &variants_to_remove);
-        Some(Arc::new(schema))
+        Arc::new(schema)
     }
 }
 
@@ -79,10 +79,7 @@ fn remove_properties(schema: &mut serde_json::Map<String, Value>, fields: &[&str
 
     // Remove from "required" array
     if let Some(Value::Array(required)) = schema.get_mut("required") {
-        required.retain(|v| {
-            v.as_str()
-                .map_or(true, |name| !fields.contains(&name))
-        });
+        required.retain(|v| v.as_str().is_none_or(|name| !fields.contains(&name)));
     }
 
     // Handle $defs-based schemas: if properties are referenced via $ref,
@@ -186,10 +183,7 @@ mod tests {
 
     impl AuthSchemaMetadata for TestInput {
         fn requirements() -> &'static [(&'static str, &'static str)] {
-            &[
-                ("secret_field", "view_secrets"),
-                ("admin_field", "admin"),
-            ]
+            &[("secret_field", "view_secrets"), ("admin_field", "admin")]
         }
     }
 
@@ -253,10 +247,7 @@ mod tests {
         let schema = SchemaShaper::shape_input::<TestInput>(&auth);
 
         if let Some(Value::Array(required)) = schema.get("required") {
-            let names: Vec<&str> = required
-                .iter()
-                .filter_map(|v| v.as_str())
-                .collect();
+            let names: Vec<&str> = required.iter().filter_map(|v| v.as_str()).collect();
             assert!(!names.contains(&"secret_field"));
             assert!(!names.contains(&"admin_field"));
         }
@@ -284,12 +275,10 @@ mod tests {
         let auth = AuthContext::new(Vec::<String>::new());
         let schema = SchemaShaper::shape_output::<TestOutput>(&auth);
 
-        if let Some(schema) = schema {
-            let schema_str = serde_json::to_string(&*schema).unwrap();
-            assert!(!schema_str.contains("AdminDetail"));
-            assert!(schema_str.contains("Success"));
-            assert!(schema_str.contains("Error"));
-        }
+        let schema_str = serde_json::to_string(&*schema).unwrap();
+        assert!(!schema_str.contains("AdminDetail"));
+        assert!(schema_str.contains("Success"));
+        assert!(schema_str.contains("Error"));
     }
 
     #[test]
@@ -297,10 +286,8 @@ mod tests {
         let auth = AuthContext::new(vec!["admin"]);
         let schema = SchemaShaper::shape_output::<TestOutput>(&auth);
 
-        if let Some(schema) = schema {
-            let schema_str = serde_json::to_string(&*schema).unwrap();
-            assert!(schema_str.contains("AdminDetail"));
-            assert!(schema_str.contains("Success"));
-        }
+        let schema_str = serde_json::to_string(&*schema).unwrap();
+        assert!(schema_str.contains("AdminDetail"));
+        assert!(schema_str.contains("Success"));
     }
 }
