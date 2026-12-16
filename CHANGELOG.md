@@ -22,6 +22,13 @@ Upgrade to rmcp 3.
   `with_input_requirements` / `with_output_requirements`. Its gates are now
   `Cow`s, so tools generated at runtime can carry owned names.
 
+- **`AuthProvider::auth_for` is async**: it returns
+  `impl Future<Output = AuthContext> + Send`, so a provider can await a
+  database lookup or token introspection. Plain sync closures still work via
+  the blanket impl; implement the trait with `async fn auth_for(..)`, or wrap
+  an async closure in `AsyncAuthFn`. The trait is no longer object safe — use
+  `BoxAuthProvider` to choose a provider at runtime.
+
 ### Changed
 
 - `AuthorizedServer` forwards the full rmcp 3 `ServerHandler` surface:
@@ -43,6 +50,7 @@ Upgrade to rmcp 3.
 - `AuthorizedServer::register_def(AuthToolDef)` registers a prebuilt — e.g.
   runtime-generated — tool definition (the Rust counterpart of the Ruby gem's
   `tool_producers`).
+- `AsyncAuthFn` and `BoxAuthProvider`.
 - `authorize` / `set_authorization` accept any `Into<Cow<'static, str>>`.
 
 - End-to-end tests over an in-process rmcp client/server on both the legacy and

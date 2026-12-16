@@ -211,7 +211,7 @@ AuthorizedServer::new(handler).with_auth(my_provider).serve(transport)   // ✅
 Two ways to choose an auth source (the `AuthProvider` trait):
 
 - **`.deny_by_default()`** installs `DenyByDefault`: use an `AuthContext` injected into `RequestContext::extensions` by middleware if present, otherwise resolve to `AuthContext::empty()` (no capabilities). An unauthenticated client therefore sees only ungated tools — the least-privileged view — instead of an error. Ideal for stdio / local / dev, and it transparently picks up a middleware-injected context in production.
-- **`.with_auth(provider)`** takes any `AuthProvider`, including a closure `Fn(&RequestContext<RoleServer>) -> AuthContext` — wire it to JWT claims, a DB lookup, or a fixed dev identity.
+- **`.with_auth(provider)`** takes any `AuthProvider` — wire it to JWT claims, a DB lookup, or a fixed dev identity. Resolution is async: implement the trait with `async fn auth_for(..)`, pass a plain closure `Fn(&RequestContext<RoleServer>) -> AuthContext` for synchronous sources, or wrap an async closure in `AsyncAuthFn`. `BoxAuthProvider` erases the type when the provider is chosen at runtime.
 
 Where the context comes from is a *runtime* concern (the same binary may serve stdio in dev and HTTP in prod), so it's a provider/closure seam rather than a cargo feature — the core crate stays transport- and framework-free.
 
