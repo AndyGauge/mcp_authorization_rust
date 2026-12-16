@@ -47,6 +47,17 @@ Upgrade to rmcp 3.
   derive now computes the schema name exactly as serde does: `rename_all`
   (all eight rules), `rename`, directional `rename(serialize, deserialize)`,
   `#[schemars(rename)]` (which takes priority), and raw identifiers.
+- **Gated variants of most enums were never hidden.** Variants were only
+  recognised in internally tagged enums whose tag was literally `"type"`.
+  serde's default (externally tagged), any other tag name, adjacently tagged,
+  and unit-only enums all leaked their gated variants. Variants are now
+  recognised structurally in every representation; `#[requires]` on an
+  `untagged` enum (whose schema has no variant names) is a compile error. A
+  top-level `$ref` is no longer read as the variant name — for an internally
+  tagged newtype it names the *inner* type.
+- **Gated fields on output structs, and gated variants on input enums, were
+  never hidden.** Output shaping only removed variants and input shaping only
+  removed properties; both now do both.
 - Misused `#[requires]` is a compile error instead of being silently ignored
   (which left the item ungated): a non-string argument, a tuple field, a
   `#[serde(flatten)]` field, or a field inside an enum variant.

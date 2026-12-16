@@ -48,3 +48,15 @@
 //!     secret: Option<String>,
 //! }
 //! ```
+//!
+//! `#[requires]` on a variant of an untagged enum, whose schema has no names:
+//!
+//! ```compile_fail
+//! #[derive(mcp_authorization::AuthSchema)]
+//! #[serde(untagged)]
+//! enum Output {
+//!     Plain(String),
+//!     #[requires("admin")]
+//!     Detailed { id: String },
+//! }
+//! ```

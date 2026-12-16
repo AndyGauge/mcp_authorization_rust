@@ -105,6 +105,13 @@ fn enum_requirements(data: &syn::DataEnum, container: &Container) -> syn::Result
         if caps.is_empty() {
             continue;
         }
+        if container.untagged {
+            return Err(syn::Error::new_spanned(
+                variant,
+                "#[requires] is not supported on a variant of a #[serde(untagged)] enum: \
+                 its schema carries no variant names to match",
+            ));
+        }
         let item = Item::parse(&variant.attrs)?;
         let names = item.names(
             &variant.ident.unraw().to_string(),
