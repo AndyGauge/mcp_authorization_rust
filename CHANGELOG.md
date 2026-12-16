@@ -145,6 +145,9 @@ Upgrade to rmcp 3.
   refetch on key rotation. `oauth-verify` is the same without the HTTPS key
   fetcher (no reqwest). You still need an authorization server, an HTTP
   transport, and to mount the layer and metadata route.
+  `TokenVerifier` / `OAuthConfig::with_verifier` validate tokens your own
+  authorization server issues (e.g. opaque, database-backed) instead of JWTs;
+  a verifier returns `Verified` capabilities, scopes and request extensions.
 - **Tool groups** (Ruby gem #30/#31): `.group(tool, group)`,
   `.group_summary(..)` and `.group_schemas(..)` present grouped tools as one
   `<group>_tools` facade per group, listing only the tools the caller may use;

@@ -69,7 +69,8 @@ pub use remote::RemoteJwks;
 
 pub use jsonwebtoken;
 
-type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+/// The boxed future returned by [`KeySource`] and [`TokenVerifier`] methods.
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 // --- keys -------------------------------------------------------------------
 
@@ -147,6 +148,58 @@ impl Claims {
     }
 }
 
+// --- verifiers --------------------------------------------------------------
+
+/// What a validated bearer token grants.
+///
+/// The layer turns `capabilities` into the request's
+/// [`AuthContext`](crate::AuthContext), checks `scopes` against
+/// [`OAuthConfig::require_scopes`], and inserts `extensions` into the request —
+/// e.g. the user id, for handlers that need to know who is calling.
+#[derive(Debug, Clone, Default)]
+#[non_exhaustive]
+pub struct Verified {
+    pub capabilities: Vec<String>,
+    pub scopes: Vec<String>,
+    pub extensions: http::Extensions,
+}
+
+impl Verified {
+    pub fn new(capabilities: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self {
+            capabilities: capabilities.into_iter().map(Into::into).collect(),
+            ..Self::default()
+        }
+    }
+
+    /// The scopes the token was granted.
+    pub fn with_scopes(mut self, scopes: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.scopes = scopes.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// A value to insert into the request's extensions.
+    pub fn with_extension<T: Clone + Send + Sync + 'static>(mut self, value: T) -> Self {
+        self.extensions.insert(value);
+        self
+    }
+}
+
+/// Validates a bearer token.
+///
+/// [`OAuthConfig::new`] uses the built-in JWT verifier (JWKS signature, issuer,
+/// audience, expiry). Implement this for anything else — e.g. opaque tokens
+/// issued by your own authorization server and looked up in a database, or
+/// API keys — and pass it to [`OAuthConfig::with_verifier`].
+///
+/// Return [`TokenError::Invalid`] for a token that is unknown, expired or
+/// revoked (the client gets `401 invalid_token` and re-authenticates), and
+/// [`TokenError::Unavailable`] when the backing store cannot be reached
+/// (`503`, not the client's fault).
+pub trait TokenVerifier: Send + Sync {
+    fn verify<'a>(&'a self, token: &'a str) -> BoxFuture<'a, Result<Verified, TokenError>>;
+}
+
 // --- configuration ----------------------------------------------------------
 
 type CapabilityMap = dyn Fn(&Claims) -> Vec<String> + Send + Sync;
@@ -157,7 +210,8 @@ pub struct OAuthConfig {
     issuer: String,
     resource: String,
     metadata_url: String,
-    keys: Arc<dyn KeySource>,
+    keys: Option<Arc<dyn KeySource>>,
+    verifier: Option<Arc<dyn TokenVerifier>>,
     algorithms: Vec<Algorithm>,
     leeway: u64,
     capabilities: Arc<CapabilityMap>,
@@ -197,7 +251,8 @@ impl OAuthConfig {
             issuer: issuer.into(),
             metadata_url: default_metadata_url(&resource),
             resource,
-            keys: Arc::new(keys),
+            keys: Some(Arc::new(keys)),
+            verifier: None,
             algorithms: vec![
                 Algorithm::RS256,
                 Algorithm::RS384,
@@ -217,6 +272,39 @@ impl OAuthConfig {
             scopes_supported: Vec::new(),
             allow_anonymous: false,
         }
+    }
+
+    /// Validate tokens with `verifier` instead of as JWTs — e.g. opaque tokens
+    /// issued by your own authorization server at `authorization_server`.
+    /// Everything else (challenges, scopes, anonymous access, metadata) works
+    /// as with [`new`](Self::new); the JWT-only settings
+    /// ([`algorithms`](Self::algorithms), [`leeway`](Self::leeway),
+    /// [`capabilities_from`](Self::capabilities_from)) do not apply.
+    pub fn with_verifier(
+        authorization_server: impl Into<String>,
+        resource: impl Into<String>,
+        verifier: impl TokenVerifier + 'static,
+    ) -> Self {
+        let mut config = Self::new(
+            authorization_server,
+            resource,
+            StaticKeys::new(JwkSet { keys: Vec::new() }),
+        );
+        config.keys = None;
+        config.verifier = Some(Arc::new(verifier));
+        config
+    }
+
+    /// The protected resource metadata URL the challenges point at.
+    pub fn resource_metadata_url(&self) -> &str {
+        &self.metadata_url
+    }
+
+    /// The `WWW-Authenticate` value for a request that needs a token, for
+    /// handlers that answer some operations anonymously and challenge only the
+    /// gated ones themselves (with [`allow_anonymous`](Self::allow_anonymous)).
+    pub fn www_authenticate(&self) -> String {
+        format!("Bearer resource_metadata=\"{}\"", quote(&self.metadata_url))
     }
 
     /// Map a validated token's claims to capability names (default: its
@@ -283,7 +371,9 @@ impl OAuthConfig {
         }
     }
 
-    /// Validate `token` and return its claims.
+    /// Validate `token` as a JWT and return its claims. (With
+    /// [`with_verifier`](Self::with_verifier) there are no JWT keys, and every
+    /// token is invalid here.)
     pub async fn verify(&self, token: &str) -> Result<Claims, TokenError> {
         let header = jsonwebtoken::decode_header(token).map_err(TokenError::invalid)?;
         if !self.algorithms.contains(&header.alg) {
@@ -323,7 +413,10 @@ impl OAuthConfig {
         kid: Option<&str>,
         refresh: bool,
     ) -> Result<Option<jsonwebtoken::jwk::Jwk>, TokenError> {
-        let keys = self.keys.jwks(refresh).await.map_err(TokenError::Keys)?;
+        let Some(keys) = &self.keys else {
+            return Ok(None);
+        };
+        let keys = keys.jwks(refresh).await.map_err(TokenError::Keys)?;
         Ok(match kid {
             Some(kid) => keys.find(kid).cloned(),
             // No `kid`: only unambiguous with a single key.
@@ -334,7 +427,7 @@ impl OAuthConfig {
 
     /// Authenticate a request's headers: `Ok(None)` for an allowed anonymous
     /// request.
-    async fn authenticate(&self, headers: &HeaderMap) -> Result<Option<Claims>, Challenge> {
+    async fn authenticate(&self, headers: &HeaderMap) -> Result<Option<Verified>, Challenge> {
         let Some(token) = bearer_token(headers) else {
             return if self.allow_anonymous {
                 Ok(None)
@@ -342,31 +435,47 @@ impl OAuthConfig {
                 Err(Challenge::Missing)
             };
         };
-        let claims = self.verify(token).await.map_err(|err| match err {
-            TokenError::Keys(_) => Challenge::Unavailable,
+        let verified = match &self.verifier {
+            Some(verifier) => verifier.verify(token).await,
+            None => self.verify(token).await.map(|claims| {
+                Verified::new((self.capabilities)(&claims))
+                    .with_scopes(claims.scopes())
+                    .with_extension(claims)
+            }),
+        }
+        .map_err(|err| match err {
             TokenError::Invalid(reason) => Challenge::Invalid(reason),
+            TokenError::Keys(_) | TokenError::Unavailable(_) => Challenge::Unavailable,
         })?;
-        let scopes = claims.scopes();
-        let missing: Vec<String> = self
+        let missing = self
             .required_scopes
             .iter()
-            .filter(|s| !scopes.contains(&s.as_str()))
-            .cloned()
-            .collect();
-        if !missing.is_empty() {
+            .any(|s| !verified.scopes.contains(s));
+        if missing {
             return Err(Challenge::InsufficientScope(self.required_scopes.clone()));
         }
-        Ok(Some(claims))
+        Ok(Some(verified))
     }
 }
 
 /// Why a token was not accepted.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum TokenError {
-    /// Malformed, badly signed, expired, or for another issuer / audience.
+    /// Malformed, badly signed, expired, revoked, unknown, or for another
+    /// issuer / audience: `401 invalid_token`.
     Invalid(String),
-    /// The keys to check it could not be obtained.
+    /// The keys to check it could not be obtained: `503`.
     Keys(KeyError),
+    /// A [`TokenVerifier`]'s backing store could not be reached: `503`.
+    Unavailable(String),
+}
+
+impl TokenError {
+    /// [`TokenError::Invalid`] with a reason.
+    pub fn invalid_because(reason: impl Into<String>) -> Self {
+        Self::Invalid(reason.into())
+    }
 }
 
 impl TokenError {
@@ -380,6 +489,7 @@ impl fmt::Display for TokenError {
         match self {
             Self::Invalid(reason) => write!(f, "invalid token: {reason}"),
             Self::Keys(err) => err.fmt(f),
+            Self::Unavailable(reason) => write!(f, "token verification unavailable: {reason}"),
         }
     }
 }
@@ -464,8 +574,9 @@ impl Challenge {
 }
 
 /// Validates bearer tokens and inserts the resulting
-/// [`AuthContext`](crate::AuthContext) (and [`Claims`]) into the
-/// request's extensions. See the [crate docs](crate).
+/// [`AuthContext`](crate::AuthContext) (and, for JWTs, the [`Claims`]; for a
+/// [`TokenVerifier`], its [`Verified::extensions`]) into the request's
+/// extensions. See the [crate docs](crate).
 #[derive(Clone, Debug)]
 pub struct OAuthLayer {
     config: Arc<OAuthConfig>,
@@ -527,10 +638,17 @@ where
             // identity of its own.
             request.extensions_mut().remove::<AuthContext>();
             match config.authenticate(request.headers()).await {
-                Ok(Some(claims)) => {
-                    let auth = AuthContext::new((config.capabilities)(&claims));
-                    request.extensions_mut().insert(auth);
-                    request.extensions_mut().insert(claims);
+                Ok(Some(verified)) => {
+                    let Verified {
+                        capabilities,
+                        extensions,
+                        ..
+                    } = verified;
+                    request.extensions_mut().extend(extensions);
+                    // After the verifier's extensions: it cannot set its own.
+                    request
+                        .extensions_mut()
+                        .insert(AuthContext::new(capabilities));
                     inner.call(request).await
                 }
                 Ok(None) => inner.call(request).await,

@@ -340,6 +340,28 @@ let app = axum::Router::new()
     .route_service(&oauth.metadata_path(), MetadataService::new(&oauth));
 ```
 
+**Your own tokens.** If you run your own authorization server and issue opaque tokens (or API keys) stored in a database, implement `TokenVerifier` and use `OAuthConfig::with_verifier` instead — the layer, challenges, scopes and metadata work the same:
+
+```rust
+struct DbTokens(SqlitePool);
+
+impl TokenVerifier for DbTokens {
+    fn verify<'a>(&'a self, token: &'a str) -> BoxFuture<'a, Result<Verified, TokenError>> {
+        Box::pin(async move {
+            match lookup_user(&self.0, token).await {
+                Ok(Some(user)) => Ok(Verified::new(capabilities_of(&user)).with_extension(user.id)),
+                Ok(None) => Err(TokenError::invalid_because("unknown or expired token")),
+                Err(e) => Err(TokenError::Unavailable(e.to_string())), // 503, not the client's fault
+            }
+        })
+    }
+}
+
+let oauth = OAuthConfig::with_verifier("https://example.com", "https://example.com/mcp", DbTokens(pool));
+```
+
+The verifier's `extensions` (here the user id) are inserted into the request for your handler; it cannot set the `AuthContext` itself. `oauth.www_authenticate()` gives the challenge header for handlers that answer some calls anonymously and challenge only the gated ones.
+
 Defaults worth knowing: only asymmetric signing algorithms are accepted (HMAC tokens are rejected), each scope maps to a capability of the same name, and requests without a token are rejected — `.allow_anonymous(true)` lets them through with the least-privileged view instead.
 
 `oauth` pulls in `reqwest` with rustls (aws-lc, a C library) to fetch keys. `oauth-verify` is the same without the fetcher — supply keys through `StaticKeys` or your own `KeySource` (e.g. with the HTTP client you already use). Token verification itself is pure Rust (`jsonwebtoken` with `rust_crypto`).
