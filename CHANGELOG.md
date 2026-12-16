@@ -50,6 +50,10 @@ Upgrade to rmcp 3.
 - Raised dependency floors to versions clear of RustSec advisories
   (`serde_json >= 1.0.157`: RUSTSEC-2026-0649/0650/0659).
 - `tokio` is no longer a normal dependency (it was unused by the library).
+- `mcp-authorization` pins `mcp-authorization-macros` exactly (`=0.1.2`):
+  the derive's generated code calls into this crate, so the pair must always
+  resolve together. Depend on `mcp-authorization` only; it re-exports the
+  derive.
 - `mcp-authorization-macros` 0.1.2: moved to `syn` 3, matching the rest of the
   dependency graph so `syn` is compiled once.
 - The example returns `structuredContent`, as MCP requires when a tool declares
@@ -61,6 +65,8 @@ Upgrade to rmcp 3.
   runtime-generated — tool definition (the Rust counterpart of the Ruby gem's
   `tool_producers`).
 - `AsyncAuthFn` and `BoxAuthProvider`.
+- Re-exports `mcp_authorization::rmcp` and `mcp_authorization::schemars`, so
+  dependents can use exactly the versions this crate is built against.
 - `authorize` / `set_authorization` accept any `Into<Cow<'static, str>>`.
 
 - End-to-end tests over an in-process rmcp client/server on both the legacy and

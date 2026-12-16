@@ -61,3 +61,17 @@ pub use server::{Authorized, AuthorizedServer, NoAuth, ReadyToServe};
 
 // Re-export the derive macro
 pub use mcp_authorization_macros::AuthSchema;
+
+/// The rmcp version this crate is built against. rmcp types appear in this
+/// crate's API, so use this re-export (or the same version) to avoid two
+/// copies of rmcp in your dependency graph.
+pub use rmcp;
+
+/// The schemars version this crate is built against.
+pub use schemars;
+
+/// Paths used by `#[derive(AuthSchema)]`'s generated code. Not public API.
+#[doc(hidden)]
+pub mod __private {
+    pub use schemars;
+}
